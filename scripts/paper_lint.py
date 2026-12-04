@@ -316,7 +316,8 @@ MD_LIST = re.compile(r"^\s*([-*+•](?=\s)|\d+[.)](?=\s)|\d+、|[（(]\d+[)）]|
 
 ROMAN_HEAD = re.compile(r"^[IVX]{1,5}\.\s+[A-Z][A-Za-z &:,'\-]{2,60}$")
 LETTER_HEAD = re.compile(r"^[A-Z]\.\s+[A-Z][A-Za-z0-9 &:,'\-/()]{3,70}$")
-BACK_HEAD = re.compile(r"^(Appendix(\s+[A-Z])?\.?(\s+\S.*)?|APPENDIX(\s+[A-Z])?(\s+\S.*)?|Supplementary [Mm]aterials?|"
+BACK_HEAD = re.compile(r"^(Appendix(\s+[A-Z](\.\d{1,2})?)?\.?(\s+[A-Z][A-Za-z0-9 ,&'’\-–/:]*)?|"
+                       r"APPENDIX(\s+[A-Z](\.\d{1,2})?)?\.?(\s+[A-Z][A-Za-z0-9 ,&'’\-–/:]*)?|Supplementary [Mm]aterials?|"
                        r"CRediT authorship contribution statement|Declaration of [Cc]ompeting [Ii]nterests?|"
                        r"Data [Aa]vailability( [Ss]tatement)?|Funding|Conflicts? of [Ii]nterest)$")
 ROMAN_VAL = {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6, "VII": 7, "VIII": 8, "IX": 9, "X": 10, "XI": 11, "XII": 12}
@@ -856,8 +857,9 @@ def check_citations(units, meta, path):
         F += f2
         refs = [u for u in units if u.kind == "refs"]
         listed = []
+        bracketed = any(re.match(r"^\s*\[\d+\]", u.text) for u in refs)
         for u in refs:
-            mm = re.match(r"^\s*\[?(\d+)[\]\.．、)]", u.text)
+            mm = re.match(r"^\s*\[(\d+)\]", u.text) if bracketed else re.match(r"^\s*(\d+)[\.．、)]\s", u.text)
             if mm:
                 listed.append((int(mm.group(1)), u.loc))
         if listed:
@@ -1239,12 +1241,25 @@ PDF_NOISE = re.compile(r"has been accepted for publication|Authorized licensed u
                        r"publication|Personal use is permitted|^Citation information: DOI|©\s?20\d\d IEEE|"
                        r"Permission to make digital")
 EN_ABBR = re.compile(r"\b(Fig|Figs|Tab|Eq|Eqs|Sec|e\.g|i\.e|et al|vs|cf|resp|approx|w\.r\.t|No|Ref)\.\s", re.I)
-NUM_NORMS = {"exp_values_per_100w": 2.0, "exp_values_per_100w_journal": 1.5, "abstract_values": 3, "block_values": 5, "block_density": 4.0,
+NUM_NORMS = {"exp_values_per_100w": 2.0, "abstract_values": 3, "block_values": 5, "block_density": 4.0,
              "figure_caption_words": 80, "table_caption_words": 60, "negation_share": 0.15, "exp_share": 0.42}
 
 
 def numerals(s):
     return [m.group(0).strip() for m in NUM_RE.finditer(NUM_SKIP.sub(" ", s))]
+
+
+LABEL_RATIO = re.compile(r"(\d+(?:\.\d+)?)\s?(?:%|％)\s*(?:of (?:the )?)?(?:labels?|labell?ed|label ratio|label fraction|"
+                         r"(?:training|labell?ed) (?:data|set|keyframes|frames|scenes|samples)|annotations?|supervision)\b", re.I)
+
+
+def strip_ratios(text):
+    """Percentages that say how much of the data is labeled ("5% labels", then "at 10%") are settings, not results."""
+    ratios = {m.group(1) for m in LABEL_RATIO.finditer(text)}
+    if not ratios:
+        return text
+    alt = "|".join(re.escape(r) for r in sorted(ratios, key=len, reverse=True))
+    return re.sub(r"(?<![\d.])(?:%s)\s?(?:%%|％)" % alt, " ", text)
 
 
 def is_value(n):
@@ -1360,8 +1375,8 @@ def numbers_stats(units, meta, path):
             end = re.search(r"\n\s*(Index Terms|Keywords?|Key words|关键词|CCS Concepts|(\d\.?|I\.)?\s*I ?ntroduction\s*\n|"
                             r"(\d\.?|I\.)?\s*I ?NTRODUCTION\s*\n|\d\s*\n\s*Introduction)", rest)
             ab = re.sub(r"(\w)-\s+(\w)", r"\1\2", " ".join(rest[: end.start() if end else 1700].split()))
-            abstract = {"words": size_words(ab), "values": len(values_in(ab)), "list": values_in(ab)[:16],
-                        "protocol_detail": bool(ABS_DETAIL.search(ab))}
+            abstract = {"words": size_words(ab), "values": len(values_in(strip_ratios(ab))),
+                        "list": values_in(strip_ratios(ab))[:16], "protocol_detail": bool(ABS_DETAIL.search(ab))}
         a0 = next((i for n, i in heads if EXP_START.match(n)), None)
         blocks, caps, body = [], [], 0
         if a0 is not None:
@@ -1386,8 +1401,8 @@ def numbers_stats(units, meta, path):
             exp = set(tops[i0:i1])
         ab = " ".join((u.raw or u.text) for u in units if u.kind == "abstract")
         if ab.strip():
-            abstract = {"words": size_words(ab), "values": len(values_in(ab)), "list": values_in(ab)[:16],
-                        "protocol_detail": bool(ABS_DETAIL.search(ab))}
+            abstract = {"words": size_words(ab), "values": len(values_in(strip_ratios(ab))),
+                        "list": values_in(strip_ratios(ab))[:16], "protocol_detail": bool(ABS_DETAIL.search(ab))}
         blocks = [(u.loc, u.section, u.raw or u.text, size_words(u.text), bool(SETUP_NAME.search(u.section)))
                   for u in units if u.kind == "prose" and u.top in exp]
         caps = [(u.env or ("table" if re.match(r"\s*(表|Table|Tab\.)", u.text) else "figure"), u.loc, u.section, u.raw or u.text)
@@ -1418,7 +1433,7 @@ def check_numbers(units, meta, path, cfg):
         if ab["values"] > n["abstract_values"]:
             F.append(Finding("D", sev("高"), "摘要", "", "、".join(ab["list"][:8]) + ("…" if ab["values"] > 8 else ""),
                              f"摘要里有 {ab['values']} 个结果数值（已发表论文通常 0–1 个，最多 {n['abstract_values']} 个）："
-                             "只留最硬的一两个，写清在哪个数据集、比谁、提升多少，其余留给实验一节"))
+                             "只留最硬的一两个，写清在哪个数据集、比谁、提升多少，其余留给实验一节（标注比例这类设置不计）"))
         if ab["protocol_detail"]:
             F.append(Finding("D", sev("中"), "摘要", "", "", "摘要里出现置信区间、种子数或检验方式：这些是实验细节，移到实验一节或表格"))
     if not ex["words"]:
@@ -1426,8 +1441,6 @@ def check_numbers(units, meta, path, cfg):
     d = ex["values_per_100w"]
     hi = n["exp_values_per_100w"]
     mid = 0.65 * hi
-    if meta.get("venue_type") == "journal":       # a journal draft is held to the range of published papers
-        hi = min(hi, n["exp_values_per_100w_journal"])
     summary = (f"实验正文每百词 {d} 个数值，{round(100 * (ex['value_sentence_share'] or 0))}% 的句子带数值"
                "（已发表论文的中位数是每百词 0.7 个、11% 的句子，九成论文每百词不超过 1.3 个）")
     enough = ex["words"] >= 300          # a few paragraphs say little about the section as a whole
@@ -1485,6 +1498,8 @@ def check_numbers(units, meta, path, cfg):
 BACK_TOP = re.compile(r"^(?:[IVX\d.]+\s+|[A-Z]\.\s+)?(appendi(?:x|ces)\b|supplement\w*|data (?:use|availability)|"
                       r"declarations?\b|acknowledge?ments?|credit authorship|funding\b|conflicts? of interest|"
                       r"competing interests?|author contributions?|ethic\w*|附录|致谢|补充材料|数据(?:使用|可用性)|声明)", re.I)
+DECL_TOP = re.compile(r"^(?:[IVX\d.]+\s+)?(credit authorship|declarations?\b|acknowledge?ments?|funding\b|data availability|"
+                      r"conflicts? of interest|competing interests?|author contributions?)", re.I)
 CONCL_TOP = re.compile(r"^(?:[IVX\d.]+\s+)?(conclusions?\b|concluding\b|summary\b|结论|总结|结语)", re.I)
 
 LOG_TIMELINE = ("研究日志式的时间线：正文只写最终的分析和结论；事后追加的分析、设计阶段用过评估集标注这类实质性披露不删，"
@@ -1542,6 +1557,10 @@ LOG_RULES = [(sev, re.compile(rx, re.I), msg) for sev, rx, msg in [
     ("低", r"\b(?:margin|gap|gain|advantage|benefit|improvement|speed-?up|saving|lead)s?\b[^.;]{0,20}\b(?:narrows?|narrowed|"
            r"shrinks?|shrank|diminish(?:es|ed)?|erodes?|eroded|fades?|faded|vanish(?:es|ed)?|disappears?|disappeared)\b",
      LOG_POSITIVE),
+    ("中", r"\bbeforehand\b|\b(?:fixed|set|chose|chosen|decided|froze)\b[^.;]{0,40}\bbefore (?:applying|running|evaluating|"
+           r"looking|seeing|inspecting)\b|\b(?:was|were) (?:chosen|selected|tuned|picked) (?:from|on|using) (?:the )?"
+           r"(?:validation|test) (?:results?|set|scores?)\b|\bafter (?:its|their|this|that) results? (?:was|were) known\b",
+     LOG_TIMELINE),
     ("中", r"\bpost[- ]hoc\b|\bpre-?planned\b|\bplanned in advance\b|\b(?:analys[ie]s|experiments?|comparisons?|"
            r"groupings?|stratifications?|ablations?|controls?|checks?|baselines?|stud(?:y|ies)|evaluations?)\b[^.;]{0,60}"
            r"\b(?:was|were) (?:added|run|introduced|included) (?:later|afterwards|subsequently|after)\b", LOG_TIMELINE),
@@ -1571,7 +1590,7 @@ LIMIT_WORDLIST = [("do not imply", r"\b(?:do|does|did) not imply\b"), ("not evid
                   ("rule out", r"\brul(?:e|es|ed|ing) out\b"), ("negative", r"\bnegative\b"), ("preclude", r"\bpreclud\w+\b"),
                   ("without a claim", r"\bwithout (?:a|any) claim\b"), ("not … in every", r"\bnot\b[^.;]{0,40}\bin every\b")]
 SUPP_ROUND = re.compile(r"\bretains? the (?:original|earlier|previous|first|old)\b|\b(?:original|earlier|previous|first|"
-                        r"initial|old|second|third|later|new|revised)[- ](?:round|rounds|version|versions|submission|draft)\b|"
+                        r"initial|old|second|third|later|new|revised)[- ](?:round|rounds|version|versions|submission)\b|"
                         r"\bround[- ](?:\d|one|two|three)\b|\bversion \d\b|\bsuperseded\b|\b(?:was|were) (?:later |"
                         r"subsequently )(?:replaced|re-?measured|re-?run|repeated)\b|\b(?:earlier|original|previous|first|"
                         r"old) (?:runs?|measurements?|experiments?|results?|protocols?|tables?)\b", re.I)
@@ -1580,14 +1599,19 @@ VARIANT_SUBJECT = re.compile(r"(?<!e\.g)(?<!i\.e)(?<!al)(?<!vs)(?<!cf)(?<!etc)(?
                              r"improves?|achieves?|gives?|yields?|needs?|takes?|adds?|removes?|has|performs?)\b")
 THIRD_PARTY = re.compile(r"\b(?:third[- ]party|official|upstream|vendor|public|reference) (?:implementations?|code ?bases?|"
                          r"librar(?:y|ies)|kernels?|repositor(?:y|ies))\b[^.;]{0,120}\b(?:only|limited|restricted|scope|"
-                         r"do(?:es)? not (?:extend|cover|apply|claim)|not (?:claimed|covered|tested))\b", re.I)
+                         r"do(?:es)? not (?:extend|cover|apply|claim)|not (?:claimed|covered|tested))\b|"
+                         r"\bre-?implementation\b[^.;]{0,100}\b(?:omits?|excludes?|has neither|lacks?|leaves? out|"
+                         r"does not (?:include|use|have)|without)\b", re.I)
 VAGUE_RESULT = re.compile(
     r"\b(?:is|are|was|were|runs?|remains?|becomes?|stays?) (?:also |still |again |consistently |clearly |much |far |"
     r"slightly |significantly |substantially )*(?:faster|slower|cheaper|lighter|quicker|more efficient|more accurate|"
     r"more robust|better)\b|\b(?:also |still |again |further )?saves? (?:time|memory|computation|compute|latency|energy|"
     r"parameters)\b|\b(?:benefits?|benefited)\b(?! of\b)|\b(?:improves?|improved|reduces?|reduced|lowers?|lowered|"
     r"raises?|raised|speeds? up|accelerates?) (?:the |its |overall )?(?:accuracy|precision|recall|speed|latency|runtime|"
-    r"throughput|performance|efficiency|error|cost|memory)\b", re.I)
+    r"throughput|performance|efficiency|error|cost|memory)\b|\b(?:gives?|reach(?:es)?|achieves?|obtains?|attains?|has|have) "
+    r"(?:a |an )?(?:higher|lower|better|smaller|larger) [a-z\-]+\b|\b(?:exceeds?|outperforms?|surpass(?:es)?)\b|"
+    r"\bkeeps? the advantage\b|\b(?:retains?|keeps?|preserves?) (?:the |its |their )?gains?\b|\bgains? more\b|"
+    r"\brecovers? part\b|\b(?:gain|gains|improvement|advantage) (?:also |still )?persists?\b", re.I)
 READING_AID = re.compile(r"\b(?:lower|higher|larger|smaller|more|less)\b(?:\s+\w+){0,2}[\s\-]*(?:is|are|=)[\s\-]*better\b", re.I)
 PREC_UNIT = re.compile(r"(%|％|×|x$|dB|ms|fps|FPS|MB|GB|KB|Hz)")
 DEFN_RE = re.compile(r"\b((?:[A-Za-z][A-Za-z\-]+ ){1,6}[A-Za-z][A-Za-z\-]+)\s*\(([A-Z][A-Za-z0-9\-]{1,9})\)")
@@ -1669,9 +1693,12 @@ DEFINED_ELSEWHERE = re.compile(r"\b(?:is|are|was|were) (?:formally |fully |preci
 def mark_back(units):
     """Flag what follows the main text: appendices, supplementary material, declarations."""
     base = assign_tops(units)
+    tops = [i for i, u in enumerate(units) if u.kind == "heading" and u.level <= base]
+    concl = [i for i in tops if CONCL_TOP.match(units[i].text)]
+    first_ok = concl[-1] if concl else -1     # an "Appendix" line before the conclusion is a stray line, not back matter
     back = False
-    for u in units:
-        if u.kind == "heading" and u.level <= base and BACK_TOP.match(u.text):
+    for i, u in enumerate(units):
+        if u.kind == "heading" and u.level <= base and i > first_ok and BACK_TOP.match(u.text):
             back = True
         u.back = u.back or back
     return base
@@ -2155,7 +2182,7 @@ def check_claims(units, meta, path, cfg, sents):
                              f"贡献第 {k + 1} 条里列了实验流程或内部检查项（{'、'.join(proc[:5])}）：每条讲一个方法贡献，"
                              "检查项和实验细节留给实验一节（第 9 条）"))
         if last and len(items) >= 2:
-            has_num = bool(RESULT_CUE.search(text))
+            has_num = bool(RESULT_CUE.search(strip_ratios(text)))
             if PROC_VERBS.search(text) and not RESULT_WORDS.search(text) and not has_num:
                 F.append(Finding("R", "中", u.loc, "引言", text[:60] + "…",
                                  "最后一条贡献写的是评测流程：改成主要结果（在哪个数据集上、比谁、提升多少）（第 9 条）"))
@@ -2262,10 +2289,10 @@ def check_voice(units, meta, path, cfg, sents):
                                                              r"Criterion met|Target met|Met\??)\s*", c)), None)
         if hit:
             F.append(Finding("L", "中", u.loc, u.section, hit, LOG_ACCEPT))
-    tp = [(u, s) for u, s in sents if THIRD_PARTY.search(s)]
+    tp = [(u, s) for u, s in sents + peer_sentences(units, meta, back=True) if THIRD_PARTY.search(s)]
     if len(tp) > 1:
         F.append(Finding("L", "低", tp[1][0].loc, tp[1][0].section, tp[1][1][:70] + "…",
-                         f"对第三方实现的适用范围声明出现了 {len(tp)} 次：全文最多写一次（第 21 条）"))
+                         f"对第三方实现或复现版本的适用范围声明出现了 {len(tp)} 次（含附录）：全文最多写一次（第 21 条）"))
     # mechanical checks: the two word lists, counted over the whole text
     whole = " ".join(u.text for u in units if u.kind != "refs")
     wl = {name: len(re.findall(rx, whole, re.I)) for name, rx in LOG_WORDLIST}
@@ -2342,6 +2369,8 @@ def check_supplement(units, meta, path, cfg, sents):
         if u.back and u.kind == "heading" and SUPP_ROUND.search(u.text):
             F.append(Finding("M", "中", u.loc, u.text, u.text, "补充材料的小节按实验轮次或版本命名：改成按问题组织（第 23 条）"))
     for u, s in back_s:
+        if DECL_TOP.match(u.top or ""):
+            continue
         m = SUPP_ROUND.search(s)
         if m and (u.loc, m.group(0).lower()) not in seen:
             seen.add((u.loc, m.group(0).lower()))
@@ -2404,7 +2433,7 @@ def check_figures_of_speech(units, meta, path, cfg, sents):
         if u.kind == "caption" or not (in_experiments(u) or zone_of(u) in ("abstract", "conclusion")):
             continue
         m = VAGUE_RESULT.search(s)
-        if m and not numerals(s) and "MATH" not in s and not READING_AID.search(s):
+        if m and not numerals(strip_ratios(s)) and "MATH" not in s and not READING_AID.search(s):
             vague += 1
             F.append(Finding("D", "低", u.loc, u.section, snippet(s, m.start(), m.end(), 44),
                              "结论句没有带关键数字：写出差值或倍数和比较对象（如 saves 0.93 ms over spconv），不只写 faster、"
