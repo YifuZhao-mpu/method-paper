@@ -1453,7 +1453,8 @@ def check_numbers(units, meta, path, cfg):
     if ex["decimals4"] >= 3:
         ex4 = [v for b in st["_blocks"] if not b[4] for v in values_in(b[2]) if n_decimals(v) >= 4][:5]
         F.append(Finding("D", sev("中"), "实验", "", "、".join(ex4), f"正文里有 {ex['decimals4']} 个数值保留四位以上小数"
-                         "（已发表论文的正文里几乎没有）：按指标的惯例取位；差别要到第四位小数才看得出时，这个差别通常撑不起主张"))
+                         "（已发表论文的正文里几乎没有）：按指标的惯例取位，全文统一，一般 2–3 位小数（第 6 节第 37 条）；"
+                         "差别要到第四位小数才看得出时，这个差别通常撑不起主张"))
     if enough and ex["sentences"] >= 20 and ex["negation_share"] is not None and ex["negation_share"] > n["negation_share"]:
         F.append(Finding("D", sev("中"), "实验", "", f"{round(100 * ex['negation_share'])}% 的句子带否定或限定",
                          "实验一节否定句偏多（已发表论文的中位数是 7%）：改成正面陈述，适用条件集中写在一处"))
@@ -1580,6 +1581,15 @@ VARIANT_SUBJECT = re.compile(r"(?<!e\.g)(?<!i\.e)(?<!al)(?<!vs)(?<!cf)(?<!etc)(?
 THIRD_PARTY = re.compile(r"\b(?:third[- ]party|official|upstream|vendor|public|reference) (?:implementations?|code ?bases?|"
                          r"librar(?:y|ies)|kernels?|repositor(?:y|ies))\b[^.;]{0,120}\b(?:only|limited|restricted|scope|"
                          r"do(?:es)? not (?:extend|cover|apply|claim)|not (?:claimed|covered|tested))\b", re.I)
+VAGUE_RESULT = re.compile(
+    r"\b(?:is|are|was|were|runs?|remains?|becomes?|stays?) (?:also |still |again |consistently |clearly |much |far |"
+    r"slightly |significantly |substantially )*(?:faster|slower|cheaper|lighter|quicker|more efficient|more accurate|"
+    r"more robust|better)\b|\b(?:also |still |again |further )?saves? (?:time|memory|computation|compute|latency|energy|"
+    r"parameters)\b|\b(?:benefits?|benefited)\b(?! of\b)|\b(?:improves?|improved|reduces?|reduced|lowers?|lowered|"
+    r"raises?|raised|speeds? up|accelerates?) (?:the |its |overall )?(?:accuracy|precision|recall|speed|latency|runtime|"
+    r"throughput|performance|efficiency|error|cost|memory)\b", re.I)
+READING_AID = re.compile(r"\b(?:lower|higher|larger|smaller|more|less)\b(?:\s+\w+){0,2}[\s\-]*(?:is|are|=)[\s\-]*better\b", re.I)
+PREC_UNIT = re.compile(r"(%|％|×|x$|dB|ms|fps|FPS|MB|GB|KB|Hz)")
 DEFN_RE = re.compile(r"\b((?:[A-Za-z][A-Za-z\-]+ ){1,6}[A-Za-z][A-Za-z\-]+)\s*\(([A-Z][A-Za-z0-9\-]{1,9})\)")
 GAP_RULES = re.compile(
     r"\b(?:repeat\w*|replicat\w*|re-?run\w*|re-?evaluat\w*)\b[^.;]{0,80}\b(?:datasets?|benchmarks?|sensors?|domains?|"
@@ -2279,8 +2289,7 @@ def check_sentences(units, meta, path, cfg, sents):
         if u.kind == "caption":
             continue
         m = COMPARATIVE.search(s)
-        if m and not COMPARE_OBJ.search(s) and not re.search(
-                r"\b(?:lower|higher|larger|smaller|more|less)\b(?:\s+\w+){0,2}[\s\-]*(?:is|are|=)[\s\-]*better\b", s, re.I):
+        if m and not COMPARE_OBJ.search(s) and not READING_AID.search(s):
             F.append(Finding("V", "低", u.loc, u.section, snippet(s, m.start(), m.end(), 40),
                              "比较级没有写出比较对象：写明比谁（第 27 条）"))
         m = VAGUE_CHECK.search(s)
@@ -2382,6 +2391,59 @@ def check_supplement(units, meta, path, cfg, sents):
     return F, stats
 
 
+def in_experiments(u):
+    return bool(EXP_START.match(re.sub(r"^[IVX\d.]+\s+", "", u.top or ""))) and not SETUP_NAME.search(u.section or "")
+
+
+def check_figures_of_speech(units, meta, path, cfg, sents):
+    """Rules 36 and 37: a conclusion sentence carries its key number; one precision per document."""
+    F = []
+    # rule 36: "faster", "benefits", "also saves time" without a number
+    vague = 0
+    for u, s in sents:
+        if u.kind == "caption" or not (in_experiments(u) or zone_of(u) in ("abstract", "conclusion")):
+            continue
+        m = VAGUE_RESULT.search(s)
+        if m and not numerals(s) and "MATH" not in s and not READING_AID.search(s):
+            vague += 1
+            F.append(Finding("D", "低", u.loc, u.section, snippet(s, m.start(), m.end(), 44),
+                             "结论句没有带关键数字：写出差值或倍数和比较对象（如 saves 0.93 ms over spconv），不只写 faster、"
+                             "benefits、also saves time（writing.md 第 6 节第 36 条）"))
+    # rule 37: precision
+    dump = meta.get("paragraphs_reliable") is False
+    by_unit, six = {}, []
+    for u in units:
+        if u.kind not in ("prose", "list", "abstract", "caption") or not u.text.strip():
+            continue
+        t = u.raw or u.text
+        if dump:
+            w = re.findall(r"[A-Za-z][A-Za-z\-']+", t)
+            if len(w) < 6 or len(w) < 0.6 * len(t.split()):
+                continue          # a table row or an axis label of the PDF text dump
+        for v in values_in(t):
+            d = n_decimals(v)
+            if d >= 6:
+                six.append((u, v))
+            mu = PREC_UNIT.search(v)
+            if mu and d:
+                unit = "×" if mu.group(1) in ("x", "×") else mu.group(1).replace("％", "%")
+                by_unit.setdefault(unit, {}).setdefault(d, 0)
+                by_unit[unit][d] += 1
+    if six:
+        F.append(Finding("D", "中", six[0][0].loc, six[0][0].section, "、".join(v for _, v in six[:5]),
+                         f"正文里有 {len(six)} 个数值写到 6 位以上小数：同一文档内数字精度统一，一般 2–3 位小数（第 37 条）"))
+    mixed = []
+    for unit, dist in by_unit.items():
+        total = sum(dist.values())
+        top = sorted(dist.items(), key=lambda kv: -kv[1])
+        if total >= 6 and len(top) >= 2 and top[1][1] >= max(2, 0.25 * total):
+            mixed.append(f"{unit}：" + "、".join(f"{d} 位 ×{n}" for d, n in top[:3]))
+    if mixed:
+        F.append(Finding("D", "低", "全文", "", "；".join(mixed),
+                         "同一单位的数值小数位不统一：确认是不是同一类量；是就统一成一种精度，一般 2–3 位小数（第 37 条）"))
+    return F, {"vague_result_sentences": vague, "precision_by_unit": by_unit}
+
+
 def check_peer(units, meta, path, cfg):
     cfg = cfg or {}
     if cfg.get("supplement"):
@@ -2390,7 +2452,7 @@ def check_peer(units, meta, path, cfg):
     mark_back(units)
     sents = peer_sentences(units, meta)
     F, stats = [], {}
-    for fn in (check_terms, check_claims, check_voice, check_supplement, check_sentences):
+    for fn in (check_terms, check_claims, check_voice, check_supplement, check_sentences, check_figures_of_speech):
         f, st = fn(units, meta, path, cfg, sents)
         F += f
         stats.update(st)
