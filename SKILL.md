@@ -1,6 +1,6 @@
 ---
 name: method-paper
-description: 方法创新型论文（机器学习、计算机视觉、三维重建、LiDAR/毫米波雷达、机器人学习）从选题到成稿的自动化流程与写作改稿助手。核心是三道关口（研究问题是否成立、是否有真正的新方法、实验能否验证新机制）、"发布会原则"写作和基于近五年（2021–2026）顶会语料的写作规律；分工固定为推理方（Codex，或流程单独调起的 Claude 进程）负责方法推理与审查，Claude Code 负责完成任务（实现、实验、出图）并按流程自动推进。用户在找研究问题或创新点、查新、判断 idea 能不能做、设计或补全方法、设计对比与消融实验、跑实验、让流程自动往下走、写或改论文（摘要、引言、方法、实验、结论）、按期刊要求扩写引言和相关工作、补全并核对参考文献、落实导师批注、回复审稿意见、检查防御性写作、全文通体检查、检查图表字体、重画数据图、画算法框架图、想了解顶会论文的写作规律、用 ARIS 做完研究和初稿后要收尾润色时都要使用，即使用户没有提到这个 skill 的名字。和 ARIS 装在一起时（例如 method-paper 插件内置的 ARIS），用户点名 ARIS 才用 ARIS，上面这些请求默认由本 skill 处理。Also use for English requests about method papers - finding unexplored problems, novelty gating, method specs, ablations, running experiments, automated research pipelines, drafting or revising CVPR, ICRA, RA-L, NeurIPS or IEEE Transactions papers, building a verified reference list, polishing a draft written by ARIS, writing patterns of top-venue papers, defensive-writing audits, figure and table checks, framework diagrams.
+description: 方法创新型论文（机器学习、计算机视觉、三维重建、LiDAR/毫米波雷达、机器人学习）从选题到成稿的自动化流程与写作改稿助手。核心是三道关口（研究问题是否成立、是否有真正的新方法、实验能否验证新机制）、"发布会原则"写作和基于近五年（2021–2026）顶会语料的写作规律；分工固定为推理方（Codex，或流程单独调起的 Claude 进程）负责方法推理与审查，Claude Code 负责完成任务（实现、实验、出图）并按流程自动推进。用户在找研究问题或创新点、查新、判断 idea 能不能做、设计或补全方法、设计对比与消融实验、跑实验、让流程自动往下走、写或改论文（摘要、引言、方法、实验、结论）、按期刊要求扩写引言和相关工作、补全并核对参考文献、落实导师批注、回复审稿意见、检查防御性写作、把英文稿和同类已发表文章对齐（术语统一，不写日志式、验收式的句子）、全文通体检查、检查图表字体、重画数据图、画算法框架图、想了解顶会论文的写作规律、用 ARIS 做完研究和初稿后要收尾润色时都要使用，即使用户没有提到这个 skill 的名字。和 ARIS 装在一起时（例如 method-paper 插件内置的 ARIS），用户点名 ARIS 才用 ARIS，上面这些请求默认由本 skill 处理。Also use for English requests about method papers - finding unexplored problems, novelty gating, method specs, ablations, running experiments, automated research pipelines, drafting or revising CVPR, ICRA, RA-L, NeurIPS or IEEE Transactions papers, building a verified reference list, polishing a draft written by ARIS, writing patterns of top-venue papers, defensive-writing audits, figure and table checks, framework diagrams.
 ---
 
 # 方法论文
@@ -63,10 +63,11 @@ description: 方法创新型论文（机器学习、计算机视觉、三维重�
 | 问顶会论文的写作规律、为自己的方向重算写作画像 | 写作规律 | Claude 跑脚本，Codex 写作时参考 | references/writing-patterns.md |
 | 导师说引言或相关工作太短、参考文献太少、没组织好；投期刊要补文献 | E、F（先备料和提纲） | Claude 建文献池、量范文；Codex 写提纲并改稿 | writing.md 第 4 节、writing-patterns.md 第 13 节 |
 | 实验、摘要或表格下面全是数据描述，读起来像实验记录；想对照已发表论文的写法 | F | Claude 跑 paper_lint（D 类），Codex 改写 | writing.md 第 4.2、4.6 节、writing-patterns.md 第 14 节 |
+| 英文稿读起来像研究日志或验收报告，术语不统一，核心论点到处复述；想和同类已发表文章对齐 | F | Claude 跑 paper_lint（T、R、L、M、V 类），Codex 通读并改 | writing.md 第 6 节 |
 | 看相关论文的开源代码是怎么拼、怎么改的 | 代码构成 | Claude 跑 code_lineage.py，Codex 解读 | references/code-patterns.md |
 | 让流程自动往下走 | 自动流程 | Claude 推进 | references/collaboration.md |
 | 研究和初稿由 ARIS 完成，要按发布会原则收尾 | ARIS 收尾 | Codex 改稿；Claude 跑检查、出图、交回 ARIS 复审 | references/aris.md |
-| 写回应信、回复审稿意见 | F（回应信）+ D | Codex 写，Claude 补实验 | writing.md 第 7 节、experiments.md |
+| 写回应信、回复审稿意见 | F（回应信）+ D | Codex 写，Claude 补实验 | writing.md 第 8 节、experiments.md |
 | 重画数据图、检查图表字体 | G 图表 | Claude | references/figures.md |
 | 画算法框架图 | H 框架图 | Claude | references/figures.md |
 
@@ -96,19 +97,20 @@ description: 方法创新型论文（机器学习、计算机视觉、三维重�
 只依据方法卡、职责表、`runs.md`、`results/` 和 `deviations.md` 审查：每条 claim 是否被结果支撑，协议是否一致，测试集纪律，多种子统计；写进 `research/review.md`，末尾写明下一步交给谁、做什么。写进论文的每个数字都要能追溯到 `runs.md` 的某一行。
 
 ### E 写作（Codex 写，Claude 备料）
-- 先备料再动笔（writing.md 第 4.1 节）：Claude 用 `scripts/lit_pool.py` 建文献池（目标期刊近两年的同主题论文、每条相邻技术路线、基线和数据集，全部取自 Crossref 和 arXiv 的元数据），量 2–3 篇目标期刊范文的篇幅，写出门槛；Codex 写提纲 `research/outline.md`（故事和主结果、继承与贡献、引言六段、动机图、相关工作各小节和它留下的问题、主张—证据对应表、篇幅与文献目标），初稿按提纲写。主结果小于冻结的最小效果或种子波动时提纲判 `outline=weak`，流程停下来由作者决定，不靠措辞撑。
+- 先备料再动笔（writing.md 第 4.1 节）：Claude 用 `scripts/lit_pool.py` 建文献池（目标期刊近两年的同主题论文、每条相邻技术路线、基线和数据集，全部取自 Crossref 和 arXiv 的元数据），量 2–3 篇目标期刊范文的篇幅，写出门槛；Codex 写提纲 `research/outline.md`（故事和主结果、继承与贡献、引言六段、动机图、相关工作各小节和它留下的问题、主张—证据对应表、篇幅与文献目标、术语表），初稿按提纲写。主结果小于冻结的最小效果或种子波动时提纲判 `outline=weak`，流程停下来由作者决定，不靠措辞撑。每条主张先过四项核对：区间含零的不写成主张，消融里去掉后反而更好的部件不写成贡献，最差的一格与引言冲突就收缩主张，支撑主张的对照要在正文的表里；核对后撑不起全文的同样判 weak。
 - 叙事只有一条主线：问题为什么重要 → 现有方法为什么不够（失效机制、依赖拿不到的输入或代价太高）→ 本文提供了什么（机制）→ 证据如何支持。引言按六段写：背景、现有研究的思路、存在的普遍问题、核心想法（独立成段）、方法与实验概述、三条贡献（条目式，每条对应一组实验），并配一张动机图。
 - 相关工作按技术路线分小节，讲清代表工作各自做了什么、怎样递进，每小节落到它留下的问题；不把多篇文献压成一句。参考文献只用文献池和已核实的条目，不凭记忆写；期刊稿不少于 40 条，并引用目标期刊近两年的相关论文（门槛见 writing-patterns.md 第 13 节）。
 - 实验按主张组织：每个小节写明回答什么问题、设置、结果、说明什么；继承的部件带来的收益和本文新增的部分分开报告；不支撑主张的实验放附录。只有几句话的讨论不单独成节。
 - 表和图负责数字，正文负责结论：表格下面的段落写这组结果说明什么、引一两个最关键的数、解释原因，不逐格复述；一段不超过四个数值，种子数和区间在设置或表注里交代一次。摘要的结果数值不超过 3 个。图题表题一两句，只说比较什么、怎么读。这是按 28 篇已发表论文全文量出来的常态（writing-patterns.md 第 14 节：实验正文每百词约 0.7 个数值，摘要 0–1 个）。
 - 方法节是全文最清楚、篇幅最大的部分：开头用一句话讲机制并配框架图，再逐模块写"消除哪个失效 → 定义 → 连接方式 → 直观解释"。读者读完方法节应能复现。
 - 数据只为证明：每张表、每张图只回答一个问题；不承担论证职责的结果不进正文。
+- 英文稿按 writing.md 第 6 节的 35 条写（与同类已发表文章对齐）：前两句用领域通用词定位问题；一个概念只用术语表里的一个名字，内部实验代号只进表格；核心论点只在引言、方法概述和结论各完整说一次；贡献条目每条讲一个方法贡献、最后一条讲主要结果；不写研究日志式、验收式和自我限定的句子，统计区间直接报告；实质性的披露不删，写成附录开头一段客观的数据使用说明；补充材料按问题组织，每个数字只进一张表。
 - 摘要和全文都要说清三件事：提出了什么方法、解决了什么问题、得到了什么结果。
 - 全程遵守 writing.md 里的发布会原则和文风规则；用 writing-patterns.md 的语料规律校准篇幅和结构（摘要约 8 句、先缺口后方法、结果给数字；题目"方法名: 机制或条件"；会议稿引言约 5 段，期刊稿更长，见第 13 节；贡献点 3 条）。缺口句写出失效原因是关口一的要求，不是语料统计出的规律（语料里约三分之一的缺口句这样写）。有 `research/writing_profile/` 时以目标期刊或会议的画像和门槛为准。导师或审稿人的意见贴进 `research/advisor_notes.md`，提纲、初稿和改稿会逐条落实。
 
 ### F 改稿（Codex；防御性写作检查、全文通体检查）
 1. 先看初筛结果：自动流程里是 Claude 跑出的 `research/lint_report.md`（paper_lint 和 figure_table_check）；单独改稿时运行 `python scripts/paper_lint.py <稿件>`（支持 .tex、.md、.txt、.docx）。脚本只负责找疑点，最终判断靠逐句语义审查。
-2. 逐段审查：发布会原则 9 条、文风规则、摘要三件事、方法七要素在正文是否可见、每个实验的论证职责、图表规范。
+2. 逐段审查：发布会原则 9 条、文风规则、摘要三件事、方法七要素在正文是否可见、每个实验的论证职责、图表规范。英文稿再按 writing.md 第 6 节的 35 条通读，先做第 6.6 节的六项机械检查（每个概念有几种叫法、两张词表的全文搜索、核心论点出现几次、摘要里的专有名词、补充材料里重复的数字和段落）；脚本查不了的条目（指代、修饰语位置、未介绍先使用、同词异义、因果连接）逐句判断。自动流程里每篇稿件至少通读一轮：检查报告没有高级别问题时也先改稿一轮再结束。
 3. 输出问题表：编号 | 位置 | 原文 | 类型/规则 | 改法（改后的完整句子） | 理由。
 4. 改动最小化：保持作者的用词习惯和段落结构，只替换、删除或补一句，不整段重写；没有问题的句子一字不动；不改数据和事实；遵守 writing.md 第 2 节的诚信边界。检查报告里"结构与篇幅"一类的问题（引言或相关工作偏短、参考文献不够、讨论过短）是例外：按提纲和 writing.md 第 4 节补写，文献从文献池补，不凭记忆、不凑数。"数字的用法"一类的问题（逐项报数的段落、摘要数值过多、题注过长）也是例外：把被点名的段落改写成结论加原因，数字留在表里，数值不改。需要重组实验或叙事的问题、以及任何涉及删除结果的问题，单列"需作者决策"，按 删除 → 缩小主张 → 换评价维度 → 解释为权衡 → 重组实验 → 重新定义故事 的优先级给建议。
 5. LaTeX 稿件原地修改并列出改动（由 Claude 调用时，Codex 在论文目录里以可写方式运行）；Word 稿件优先用修订模式交付。
@@ -129,7 +131,7 @@ ARIS 可以分开装（官方 aris 插件，命令 `/aris:<技能>`，可以只�
 
 | 命令 | 作用 |
 |---|---|
-| `python scripts/paper_lint.py FILE [--json]` | 疑问句、自我削弱与过度对冲、过程叙述、改动前后混写、文件名与代码标识符、正文列表、引用顺序、摘要三件事；结构与篇幅（引言、相关工作、参考文献总数、近两年和目标期刊的条数、过短的讨论，按期刊稿或会议稿的门槛）；数字的用法（摘要里的结果数值、实验正文的数值密度、逐项报数的段落、小数位、否定句、过长或复述结果的图题表题，门槛来自 28 篇已发表论文）；稿件里遗留的 [TBD]、TODO 占位符；英文摘要再和语料画像比较。`--stats` 输出各节词数、文献数和数字的用量，也能量 pdftotext 转出的范文 |
+| `python scripts/paper_lint.py FILE [--json]` | 疑问句、自我削弱与过度对冲、过程叙述、改动前后混写、文件名与代码标识符、正文列表、引用顺序、摘要三件事；结构与篇幅（引言、相关工作、参考文献总数、近两年和目标期刊的条数、过短的讨论，按期刊稿或会议稿的门槛）；数字的用法（摘要里的结果数值、实验正文的数值密度、逐项报数的段落、小数位、否定句、过长或复述结果的图题表题，门槛来自 28 篇已发表论文）；稿件里遗留的 [TBD]、TODO 占位符；与同类文章对齐的五类（writing.md 第 6 节）：T 术语与定位（摘要前两句和关键词、摘要里的专有名词、内部代号、同一个词的两种写法、术语表里各别名的次数、定义后没再用的缩写）、R 论点与结构（核心论点的陈述次数、(Section 1) 回指、贡献条目、对比节标题、结论开头）、L 口吻（日志式、预注册式、验收式、自我限定的句子，图注里的免责声明，Pass/Outcome 列，两张词表的全文计数）、M 补充材料组织（按轮次命名的小节、两张表里相同的数值、首句几乎相同的两段）、V 句子可读性（没有比较对象的比较级、含糊的动作句、换算量、只在补充材料定义的量）；英文摘要再和语料画像比较。`--terms` 指定术语表（默认读 `research/outline.md`），`--supplement` 用来检查单独成文件的补充材料，`--stats` 输出各节词数、文献数、数字的用量和上述计数，也能量 pdftotext 转出的范文 |
 | `python scripts/lit_pool.py find / venue / topic / arxiv / doi / import / check / norms / drop / status` | 文献池：从 Crossref 和 arXiv 取已核实的条目，生成 `research/refs_pool.md` 和 `refs_pool.bib`；`check` 逐条核对稿件的 .bib；`norms` 统计目标期刊同主题论文的参考文献数，写出 `venue_norms.json`（writing.md 第 4.1 节） |
 | `python scripts/figure_table_check.py main.tex --venue cvpr` | 每张图插入后的实际字号与缩放、Type 3 字体、位图分辨率；表格字号是否统一、是否整表缩放；也支持 .docx |
 | `import paper_plot`（见 figures.md） | 版心尺寸、字体与正文一致、图例避让、遮挡检查、PDF 与 PNG 输出 |

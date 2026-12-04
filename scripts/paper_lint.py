@@ -3,7 +3,8 @@
 
     python paper_lint.py paper.tex | paper.md | paper.txt | paper.docx  [--json] [--max 300]
                          [--venue-type journal|conference] [--target-venue REGEX] [--norms venue_norms.json]
-                         [--structure-severity 高|中|低] [--stats] [--year 2026]
+                         [--structure-severity 高|中|低] [--stats] [--year 2026] [--terms research/outline.md]
+                         [--supplement]
 
 It only finds suspects; every finding must be confirmed sentence by sentence
 before anything is changed, and it never edits the file.
@@ -20,6 +21,17 @@ Rules (codes match references/writing.md):
   J3  citation order: numbers first appear in ascending order; ascending inside one bracket
   K   abstract states the method, the problem and the result
   S   structure and size: introduction, related work, references (count, recent, target venue), discussion
+  D   how numbers are used: abstract, experiments prose, captions
+  P   placeholders left in the manuscript
+  T   terms and positioning: one name per concept, general terms first, no internal codes in the abstract
+  R   claims and structure: the core claim is not restated everywhere, contribution items, section titles
+  L   research-log, acceptance and self-limiting voice: process words, preregistration wording, internal targets,
+      Pass/Outcome columns, disclaimers in captions
+  M   supplementary material: organised by question, one table per number, no paragraph written twice
+  V   sentence-level readability: comparatives without an object, vague checks, unexplained conversions
+
+Rules T, R, L, M and V follow references/writing.md, section 6 (checks aligned with comparable published papers);
+--terms points at a term table (research/outline.md, item 10) so that aliases of a concept are counted.
 
 Structure checks follow the venue type (journal or conference), read from the document class unless
 --venue-type is given; --norms points at research/writing_profile/venue_norms.json (written by lit_pool.py) to
@@ -53,6 +65,7 @@ class Unit:
     top: str = ""            # title of the top-level section the unit belongs to
     raw: str = ""            # LaTeX only: the text with the numbers inside math kept, for counting
     env: str = ""            # captions: "table" or "figure"
+    back: bool = False       # appendix, supplementary material, declarations: after the main text
 
     def loc_at(self, off):
         loc = self.loc
@@ -82,6 +95,7 @@ TABLE_ENVS = {"tabular", "tabular*", "tabularx", "longtable", "array", "tabulary
 LIST_ENVS = {"itemize", "enumerate", "description"}
 TEX_LEVEL = {"chapter": 0, "section": 1, "subsection": 2, "subsubsection": 3, "paragraph": 4}
 SECTION_RE = re.compile(r"\\(chapter|section|subsection|subsubsection|paragraph)\*?\s*(?:\[[^\]]*\])?\s*\{([^{}]*)\}")
+SEC_BACKREF = re.compile(r"\((?:see\s+|cf\.?\s+)?(?:Section|Sec\.|§)\s*~?\s*\\(?:ref|cref|Cref|autoref)\{([^{}]+)\}\s*\)")
 INPUT_RE = re.compile(r"\\(input|include|subfile)\{([^{}]+)\}")
 
 
@@ -172,6 +186,10 @@ def read_tex(path):
     cites = []  # (keys list, loc)
     cite_secs = []  # (keys list, heading the citation sits under)
     fig_ref_secs = set()  # headings under which a figure is referenced
+    sec_labels = {}       # \label right after a heading -> the heading
+    sec_backrefs = []     # (label, loc, heading the reference sits under): "(Section~\ref{sec:intro})"
+    last_head = {"name": None, "fresh": False}
+    in_back = {"on": False}
     pending = {"kind": None}
 
     def flush():
@@ -185,7 +203,8 @@ def read_tex(path):
             env = ""
             if k == "caption":
                 env = "table" if any(e.startswith(("table", "wraptable")) for e in env_stack) else "figure"
-            units.append(Unit(text.strip(), ls[0][1], section, k, ls, raw=" ".join(r for _, _, r in buf), env=env))
+            units.append(Unit(text.strip(), ls[0][1], section, k, ls, raw=" ".join(r for _, _, r in buf), env=env,
+                              back=in_back["on"]))
         pending["kind"] = None
         buf, starts = [], []
 
@@ -218,6 +237,11 @@ def read_tex(path):
         for m in re.finditer(r"\\(?:ref|cref|Cref|autoref|subref)\*?\{\s*(fig[^{}]*)\}", line, re.I):
             before = SECTION_RE.search(line)
             fig_ref_secs.add(before.group(2).strip() if before and before.start() < m.start() else section)
+        if re.search(r"\\appendix\b|\\begin\{appendi(?:x|ces)\}|\\beginsupplement\b", line):
+            flush()
+            in_back["on"] = True
+        for m in SEC_BACKREF.finditer(line):
+            sec_backrefs.append((m.group(1).strip(), loc, section))
         tokens = re.split(r"(\\begin\{[^{}]+\}|\\end\{[^{}]+\}|\\item\b|\\caption\{)", line)
         for tok in tokens:
             if not tok:
@@ -249,8 +273,15 @@ def read_tex(path):
             if ms:
                 flush()
                 section = ms.group(2).strip()
-                units.append(Unit(section, loc, section, "heading", level=TEX_LEVEL[ms.group(1)]))
+                units.append(Unit(section, loc, section, "heading", level=TEX_LEVEL[ms.group(1)], back=in_back["on"]))
+                last_head["name"], last_head["fresh"] = section, True
                 tok = tok[ms.end():]
+            if last_head["fresh"]:
+                ml = re.match(r"\s*\\label\{([^{}]+)\}", tok)
+                if ml:
+                    sec_labels[ml.group(1).strip()] = last_head["name"]
+                if tok.strip():
+                    last_head["fresh"] = False
             if "\\end{document}" in tok:
                 break
             if not tok.strip():
@@ -264,7 +295,8 @@ def read_tex(path):
             flush()
     flush()
     meta = {"preamble": "\n".join(preamble), "cites": cites, "cite_secs": cite_secs, "main": Path(path),
-            "missing_inputs": missing, "fig_ref_secs": fig_ref_secs}
+            "missing_inputs": missing, "fig_ref_secs": fig_ref_secs, "sec_labels": sec_labels,
+            "sec_backrefs": sec_backrefs}
     # list detection: report each list environment once
     meta["list_envs"] = []
     sec, stack = "", []
@@ -585,7 +617,10 @@ EXPID_RE = re.compile(r"\b(exp|run|ckpt|trial|checkpoint)[_-]?\d+\b|第[一二�
 SNAKE_RE = re.compile(r"(?<![\\\w])[a-z][a-z0-9]*(?:_[a-z0-9]+){1,}\b")
 
 
-PLACEHOLDER_RE = re.compile(r"\[\s*(?:TBD|TODO|FIXME|XXX|待补|待定|待填|占位)[^\]]{0,160}\]|\b(?:TBD|TODO|FIXME)\b|待补充")
+PLACEHOLDER_RE = re.compile(r"\[\s*(?:TBD|TODO|FIXME|XXX|待补|待定|待填|占位)[^\]]{0,160}\]|\b(?:TBD|TODO|FIXME)\b|待补充|"
+                            r"\[\s*(?:TO BE (?:ADDED|PROVIDED|CONFIRMED|FILLED|DETERMINED|WRITTEN)|INSERT\b|PLACEHOLDER|"
+                            r"CITATION NEEDED|CITE\b|REF\b)[^\]]{0,160}\]", re.I)
+AUTHOR_PH_RE = re.compile(r"\[\s*AUTHORS?\s+TO\s+(?:PROVIDE|CONFIRM|FILL|ADD|CHECK|SUPPLY|COMPLETE)[^\]]{0,200}\]", re.I)
 
 
 def sentences(text):
@@ -614,6 +649,7 @@ def is_limit_section(section):
 
 def lint_units(units, meta, path, cfg=None):
     F = []
+    author_ph = []
     for loc, name in meta.get("missing_inputs", []):
         F.append(Finding("J1", "提示", loc, "", name, "找不到被 \\input/\\include 的文件，这部分没有检查"))
     for u in units:
@@ -630,6 +666,8 @@ def lint_units(units, meta, path, cfg=None):
             for m in PLACEHOLDER_RE.finditer(t):
                 F.append(Finding("P", "高", u.loc_at(m.start()), u.section, snippet(t, m.start(), m.end(), 16),
                                  "稿件里留着占位符：补上内容；内容还没有时删掉这句，把缺的材料列给作者"))
+            for m in AUTHOR_PH_RE.finditer(t):
+                author_ph.append((u.loc_at(m.start()), m.group(0)))
         for a, b in sentences(t):
             sent = t[a:b]
             hits = {}  # code -> [severity, first offset, phrases, message]
@@ -666,11 +704,17 @@ def lint_units(units, meta, path, cfg=None):
                     continue
                 F.append(Finding("J1", "低", u.loc_at(m.start()), u.section, snippet(t, m.start(), m.end(), 16),
                                  "疑似代码标识符（下划线命名）：改成自然语言或方法符号"))
+    if author_ph:
+        F.append(Finding("P", "中", author_ph[0][0], "", f"{len(author_ph)} 处，如 {author_ph[0][1][:40]}",
+                         "留给作者填写的占位符（作者、单位、基金、数据链接等）：投稿前由作者逐处填好，改稿时不替作者编"))
+    if (cfg or {}).get("supplement"):       # supplementary material: no abstract, structure or number-density norms
+        return [f for f in F if f.code != "J2"] + check_peer(units, meta, path, cfg)
     F += check_lists(units, meta)
     F += check_citations(units, meta, path)
     F += check_abstract(units)
     F += check_structure(units, meta, path, cfg)
     F += check_numbers(units, meta, path, cfg)
+    F += check_peer(units, meta, path, cfg)
     return F
 
 
@@ -1103,6 +1147,7 @@ def check_structure(units, meta, path, cfg):
     target = cfg.get("target_venue") or n.get("_target_venue")
     st = structure_stats(units, meta, path, cfg.get("year"), target)
     meta["structure"] = st
+    meta["venue_type"] = vt
     y0 = st["year"] - 1
     F = []
     parts = []
@@ -1194,7 +1239,7 @@ PDF_NOISE = re.compile(r"has been accepted for publication|Authorized licensed u
                        r"publication|Personal use is permitted|^Citation information: DOI|©\s?20\d\d IEEE|"
                        r"Permission to make digital")
 EN_ABBR = re.compile(r"\b(Fig|Figs|Tab|Eq|Eqs|Sec|e\.g|i\.e|et al|vs|cf|resp|approx|w\.r\.t|No|Ref)\.\s", re.I)
-NUM_NORMS = {"exp_values_per_100w": 2.0, "abstract_values": 3, "block_values": 5, "block_density": 4.0,
+NUM_NORMS = {"exp_values_per_100w": 2.0, "exp_values_per_100w_journal": 1.5, "abstract_values": 3, "block_values": 5, "block_density": 4.0,
              "figure_caption_words": 80, "table_caption_words": 60, "negation_share": 0.15, "exp_share": 0.42}
 
 
@@ -1380,6 +1425,9 @@ def check_numbers(units, meta, path, cfg):
         return F
     d = ex["values_per_100w"]
     hi = n["exp_values_per_100w"]
+    mid = 0.65 * hi
+    if meta.get("venue_type") == "journal":       # a journal draft is held to the range of published papers
+        hi = min(hi, n["exp_values_per_100w_journal"])
     summary = (f"实验正文每百词 {d} 个数值，{round(100 * (ex['value_sentence_share'] or 0))}% 的句子带数值"
                "（已发表论文的中位数是每百词 0.7 个、11% 的句子，九成论文每百词不超过 1.3 个）")
     enough = ex["words"] >= 300          # a few paragraphs say little about the section as a whole
@@ -1388,7 +1436,7 @@ def check_numbers(units, meta, path, cfg):
     elif d > hi:
         F.append(Finding("D", sev("高"), "实验", "", summary, "数字报得太密：数字留在表和图里，正文每段写结论、指向图表、"
                          "引一两个最关键的数，再解释原因（writing.md 第 4.6 节）"))
-    elif d > 0.65 * hi:
+    elif d > mid:
         F.append(Finding("D", sev("中"), "实验", "", summary, "数字偏密：检查下面点名的段落，把逐项报数改成结论加原因"))
     else:
         F.append(Finding("D", "提示", "实验", "", summary, "数字的用量在常见范围内"))
@@ -1428,10 +1476,933 @@ def check_numbers(units, meta, path, cfg):
     return F
 
 
+# --------------------------------------------------------------------------- aligned with comparable papers (T R L V)
+# references/writing.md, section 6: terms and positioning (T), claims and structure (R), research-log and acceptance
+# voice (L), the organisation of the supplementary material (M) and sentence-level readability (V). The patterns read English manuscripts and do not fire on Chinese text. What a
+# pattern cannot decide (whether a pronoun has one referent, whether "therefore" follows) is left to the reviser's
+# read-through; the script only lists the places worth a look.
+BACK_TOP = re.compile(r"^(?:[IVX\d.]+\s+|[A-Z]\.\s+)?(appendi(?:x|ces)\b|supplement\w*|data (?:use|availability)|"
+                      r"declarations?\b|acknowledge?ments?|credit authorship|funding\b|conflicts? of interest|"
+                      r"competing interests?|author contributions?|ethic\w*|附录|致谢|补充材料|数据(?:使用|可用性)|声明)", re.I)
+CONCL_TOP = re.compile(r"^(?:[IVX\d.]+\s+)?(conclusions?\b|concluding\b|summary\b|结论|总结|结语)", re.I)
+
+LOG_TIMELINE = ("研究日志式的时间线：正文只写最终的分析和结论；事后追加的分析、设计阶段用过评估集标注这类实质性披露不删，"
+                "压缩成附录开头一段客观的数据使用说明（writing.md 第 6 节第 13、17 条）")
+LOG_PREREG = ("预注册式的措辞：统计区间直接报告，不写 primary、prespecified、sensitivity analysis；替代的区间构造放补充材料，"
+              "正文一句话带过（第 13、16 条）")
+LOG_SELF = "流程自证式的句子（脚本生成、保存的结果、记录里没有……）：删去；确需披露的并入附录开头的数据使用说明（第 13、17 条）"
+LOG_SEARCH = "检索声明式的防御句：删去，改成与最接近工作的逐项对比（第 13 条；相关工作见 4.4）"
+LOG_WORD = "日志词表里的词：确认是不是在讲研究过程；是就改成对方法或结果的直接陈述（第 13 条）"
+LOG_AI = "AI 使用说明写在正文里：移到期刊要求的声明一节"
+LOG_COST = "讲成本：先说方法依赖的前置开销（如额外的 teacher），再说新增步骤的开销（第 20 条）"
+LOG_ACCEPT = "把实验写成了验收：不设内部目标，不写条件或判据是否满足，表里不设 Pass/Outcome 列；直接报加速比、精度变化和区间（第 14 条）"
+LOG_POSITIVE = "正面结果用正面数字表述（如 still saves 0.12 ms），不写 the margin narrows 这类往回收的说法（第 19 条）"
+LOG_LIMIT = ("自我限定的句子：不写 rule out、negative result、not evidence of、do not imply 这类话；适用条件集中写一次，"
+             "超出阈值的结果用一句话给出数字和原因（第 18、22 条）")
+LOG_CAPTION = "图注和表注只描述内容，不写免责声明（do not imply、remain visible、not … in every）（第 21 条）"
+LOG_GAP = "结论的展望写成方法的延伸应用，不写暴露缺口的句子（如“在第二个数据集上重复实验”）（第 12 条）"
+_RES = r"(?:results?|outcomes?|numbers?|findings?|scores?|evaluations?)"
+LOG_RULES = [(sev, re.compile(rx, re.I), msg) for sev, rx, msg in [
+    ("高", r"\bafter\b[^.;]{0,50}\b" + _RES + r"\b[^.;]{0,50}\b(?:were|was|had been|became) (?:known|available|seen|"
+           r"inspected|unblinded|in hand)\b", LOG_TIMELINE),
+    ("高", r"\b(?:fixed|frozen|chosen|decided|defined|written down|locked|set) (?:in advance of|before|prior to) "
+           r"(?:the |any |these |those |seeing |looking at )*(?:" + _RES + r"|it was run|they were run|running|unblinding|"
+           r"the test set was)", LOG_TIMELINE),
+    ("高", r"\b(?:added|included|introduced|run|ran|performed|conducted|designed)\b[^.;]{0,40}\b(?:after the fact|"
+           r"in hindsight|retrospectively)\b", LOG_TIMELINE),
+    ("高", r"\bpre-?regist\w+|\bpre-?specif\w+", LOG_PREREG),
+    ("高", r"\b(?:figures?|tables?|plots?|numbers|results?)\b[^.;]{0,30}\b(?:are|were|is|was) (?:all |each )?(?:generated|"
+           r"produced|created|regenerated|computed|drawn) (?:directly )?(?:by|from) (?:the |our |a )?(?:scripts?|code|"
+           r"pipeline|stored|saved|logged)", LOG_SELF),
+    ("高", r"\bfrom (?:the |our )?(?:stored|saved|logged|cached) (?:results?|outputs?|logs?|predictions?|numbers)\b", LOG_SELF),
+    ("高", r"\bthe (?:records?|logs?|run logs?|training logs?) (?:contain|show|include|list|hold)s? no\b", LOG_SELF),
+    ("高", r"\b(?:based on|according to|from|in|after) (?:our |a |the )?(?:literature |novelty |systematic |keyword )?"
+           r"search(?:es)? (?:of|on|in|over|across)\b|\b(?:searched|queried|monitored)\b[^.;]{0,30}\b(?:arXiv|"
+           r"Google Scholar|Crossref|Semantic Scholar|Scopus|DBLP|Web of Science|OpenReview)\b|\bnovelty[- ]"
+           r"(?:check|search|monitoring)\b", LOG_SEARCH),
+    ("高", r"\b(?:fixed|decided|chosen|set|defined|specified|registered|written down) in advance\b|"
+           r"\b(?:pre-?)?registered (?:analys[ie]s|protocols?|plans?|rules?|endpoints?|comparisons?|hypothes[ie]s|"
+           r"criteri(?:on|a)|designs?|thresholds?)\b", LOG_PREREG),
+    ("中", r"\bformal (?:evaluations?|runs?|tests?|comparisons?|experiments?|results?|measurements?)\b|"
+           r"\bstatistical seeds?\b", LOG_WORD),
+    ("中", r"\b\d+(?:\.\d+)?\s?%\s+(?:target|goal|bar|requirement)\b|\b(?:target|goal) of \d+(?:\.\d+)?\s?(?:%|ms|×|x\b)|"
+           r"\b(?:pre-?set|internal|stated|design) (?:targets?|goals?|criteri(?:on|a))\b|\bacceptance (?:tests?|criteri(?:on|a)|"
+           r"checks?)\b|"
+           r"\b(?:conditions?|criteri(?:on|a)|requirements?|targets?|goals?)\b[^.;]{0,40}\b(?:is|are|was|were|has been|"
+           r"have been) (?:not |both |all )?(?:met|satisfied|fulfilled|passed|achieved|reached|cleared)\b|"
+           r"\b(?:meets?|met|satisf(?:y|ies|ied)|fulfil(?:l|ls|led)?|pass(?:es|ed)?|clears?|cleared|fails?|failed) "
+           r"(?:the |its |our |both |all |this |each |every )(?:\w+ ){0,2}(?:conditions?|criteri(?:on|a)|targets?|"
+           r"requirements?|acceptance tests?)\b|\bjoint (?:conditions?|criteri(?:on|a)|targets?|tests?|requirements?|"
+           r"outcomes?)\b", LOG_ACCEPT),
+    ("中", r"\b(?:do|does|did) not imply\b|\b(?:is|are|as) not evidence\b|\bnot evidence (?:of|for|that)\b|"
+           r"\brul(?:e|es|ed|ing) out\b|\bpreclud\w+\b|\bwithout (?:a|any) claim\b|\bnegative results?\b|"
+           r"\bnot\b[^.;]{0,40}\bin every\b|\bdistinguish\w*\b[^.;]{0,60}\bfrom universal\b|\bwe (?:do not|make no) claim\b|"
+           r"\bno claim (?:is|of)\b|\bshould not be (?:read|taken|interpreted)\b", LOG_LIMIT),
+    ("低", r"\b(?:margin|gap|gain|advantage|benefit|improvement|speed-?up|saving|lead)s?\b[^.;]{0,20}\b(?:narrows?|narrowed|"
+           r"shrinks?|shrank|diminish(?:es|ed)?|erodes?|eroded|fades?|faded|vanish(?:es|ed)?|disappears?|disappeared)\b",
+     LOG_POSITIVE),
+    ("中", r"\bpost[- ]hoc\b|\bpre-?planned\b|\bplanned in advance\b|\b(?:analys[ie]s|experiments?|comparisons?|"
+           r"groupings?|stratifications?|ablations?|controls?|checks?|baselines?|stud(?:y|ies)|evaluations?)\b[^.;]{0,60}"
+           r"\b(?:was|were) (?:added|run|introduced|included) (?:later|afterwards|subsequently|after)\b", LOG_TIMELINE),
+    ("中", r"\bprescribed\b|\bprimary (?:\w+ ){0,2}(?:construction|analys[ie]s|intervals?|endpoints?|outcomes?|"
+           r"comparisons?|estimates?)\b|\bsensitivity analys[ie]s\b", LOG_PREREG),
+    ("中", r"\bfrozen (?:design|protocol|plan|configuration|analysis|decision|rules?)\b|\bfroze(?:n)? (?:before|prior to)\b|"
+           r"\bon net\b|\bexactly once\b|\bstored (?:results?|outputs?|detections?|predictions?|logs?|order)\b", LOG_WORD),
+    ("中", r"\b(?:ChatGPT|GPT-?\d\w*|Claude|Codex|Copilot|Gemini|generative AI|AI[- ]assisted|AI tools?|"
+           r"large language models?|LLMs?)\b[^.;]{0,80}\b(?:was|were|is|are) used to (?:draft|write|edit|polish|"
+           r"revise|review|lay out|check|generate|produce|assist)", LOG_AI),
+    ("低", r"\b(?:far|well|much|substantially|orders? of magnitude) (?:below|less than|lower than|cheaper than|smaller than) "
+           r"(?:the cost of |that of )?(?:training|re-?training|fine-?tuning)\b|\ba (?:small |tiny )?fraction of (?:the )?"
+           r"(?:cost|time|compute) of (?:training|re-?training)\b|\bnegligible (?:cost|overhead)\b", LOG_COST),
+]]
+CAPTION_DISCLAIM = re.compile(r"\b(?:do|does|did) not (?:imply|indicate|mean|show|establish)\b|\bremains? visible\b|"
+                              r"\bnot\b[^.;]{0,40}\bin every\b|\bnot evidence\b|\bshould (?:not )?be (?:read|interpreted)\b|"
+                              r"\bfor (?:reference|completeness) only\b|\bno claim\b|\bwithout (?:a|any) claim\b", re.I)
+# the word lists of the mechanical checks: counted over the whole text, shown as one line
+LOG_WORDLIST = [("stored", r"\bstored\b"), ("scripts", r"\bscripts?\b"), ("prescribed", r"\bprescribed\b"),
+                ("prespecified", r"\bpre-?specified\b"), ("registered", r"\b(?:pre-?)?registered\b"),
+                ("primary", r"\bprimary\b"), ("fixed in advance", r"\bfixed in advance\b"), ("formal", r"\bformal(?:ly)?\b"),
+                ("target", r"\btargets?\b"), ("condition", r"\bconditions?\b"), ("Pass", r"(?-i:\bPass(?:ed)?\b)"),
+                ("joint", r"\bjoint\b"), ("retain(s) the original/earlier", r"\bretains? the (?:original|earlier)\b"),
+                ("added after", r"\badded after\b"), ("were known", r"\bwere known\b"), ("records", r"\brecords\b"),
+                ("statistical seed", r"\bstatistical seeds?\b"), ("on net", r"\bon net\b"), ("exactly once", r"\bexactly once\b")]
+LIMIT_WORDLIST = [("do not imply", r"\b(?:do|does|did) not imply\b"), ("not evidence", r"\bnot evidence\b"),
+                  ("rule out", r"\brul(?:e|es|ed|ing) out\b"), ("negative", r"\bnegative\b"), ("preclude", r"\bpreclud\w+\b"),
+                  ("without a claim", r"\bwithout (?:a|any) claim\b"), ("not … in every", r"\bnot\b[^.;]{0,40}\bin every\b")]
+SUPP_ROUND = re.compile(r"\bretains? the (?:original|earlier|previous|first|old)\b|\b(?:original|earlier|previous|first|"
+                        r"initial|old|second|third|later|new|revised)[- ](?:round|rounds|version|versions|submission|draft)\b|"
+                        r"\bround[- ](?:\d|one|two|three)\b|\bversion \d\b|\bsuperseded\b|\b(?:was|were) (?:later |"
+                        r"subsequently )(?:replaced|re-?measured|re-?run|repeated)\b|\b(?:earlier|original|previous|first|"
+                        r"old) (?:runs?|measurements?|experiments?|results?|protocols?|tables?)\b", re.I)
+VARIANT_SUBJECT = re.compile(r"(?<!e\.g)(?<!i\.e)(?<!al)(?<!vs)(?<!cf)(?<!etc)(?<!resp)(?<!approx)(?<!Fig)(?<!Eq)"
+                             r"(?<!Sec)(?<!Tab)(?<!No)[.!?]\s+([a-z][a-z\-]{2,})\s+(?:saves?|is|are|uses?|keeps?|runs?|reduces?|"
+                             r"improves?|achieves?|gives?|yields?|needs?|takes?|adds?|removes?|has|performs?)\b")
+THIRD_PARTY = re.compile(r"\b(?:third[- ]party|official|upstream|vendor|public|reference) (?:implementations?|code ?bases?|"
+                         r"librar(?:y|ies)|kernels?|repositor(?:y|ies))\b[^.;]{0,120}\b(?:only|limited|restricted|scope|"
+                         r"do(?:es)? not (?:extend|cover|apply|claim)|not (?:claimed|covered|tested))\b", re.I)
+DEFN_RE = re.compile(r"\b((?:[A-Za-z][A-Za-z\-]+ ){1,6}[A-Za-z][A-Za-z\-]+)\s*\(([A-Z][A-Za-z0-9\-]{1,9})\)")
+GAP_RULES = re.compile(
+    r"\b(?:repeat\w*|replicat\w*|re-?run\w*|re-?evaluat\w*)\b[^.;]{0,80}\b(?:datasets?|benchmarks?|sensors?|domains?|"
+    r"detectors?|backbones?|seeds?)\b|\b(?:remains?|is left|are left|left) (?:to be |for |as |an? )?(?:future work|"
+    r"untested|unverified|unvalidated|open question|validated|verified|tested|evaluated|explored)\b|"
+    r"\b(?:has|have) (?:not|yet to) (?:yet )?(?:been )?(?:evaluated|tested|validated|verified|examined)\b|"
+    r"\b(?:only|just) (?:on )?(?:one|a single) (?:dataset|benchmark|detector|seed|sensor)\b|"
+    r"\b(?:second|another|additional|further|more) (?:driving )?(?:datasets?|benchmarks?)\b", re.I)
+
+# widely used names that need no definition in an abstract (compared case-insensitively, plural s dropped)
+GENERIC_TERMS = {t.lower() for t in """
+LiDAR RGB RGB-D RGBD BEV IoU mIoU mAP AP AR NDS FPS GPU CPU CNN CNNs RNN LSTM GRU MLP GAN VAE NeRF SLAM IMU GPS GNSS RTK
+SOTA VLA VLM LLM NLP PSNR SSIM LPIPS EPE RMSE MAE MSE AUC ROC NMS FPN ViT SGD Adam AdamW ReLU GELU KITTI nuScenes Waymo
+COCO ImageNet Argoverse AV2 ScanNet SemanticKITTI Cityscapes LVIS CIFAR MNIST ShapeNet ModelNet Objaverse DTU LLFF
+3DGS SfM MVS COLMAP HD FoV DoF TP FP FN TN AI ML DL RL OCR ASR IoT ROS MPC PID EKF UAV UGV AGV ADAS V2X HDR JPEG HEVC VVC
+AVC MPEG PCC BD-rate kNN KNN PCA SVD SVM t-SNE UMAP DETR YOLO ResNet VGG BERT GPT CLIP SAM DINO DINOv2 PointNet
+PointPillars VoxelNet SECOND PV-RCNN Transformer Transformers IEEE ACM CVPR ICCV ECCV NeurIPS ICML ICLR ICRA IROS RSS
+RANSAC ICP SE SO SDF TSDF MSA FFT DCT QP VQ CAD URDF MoCap EMA KL JS BCE CE L1 L2 F1 OOD ID US UK EU SI USB CAN OK
+RA-L TCSVT T-IV TPAMI TIP TRO IJRR IJCV AEI CUDA ONNX TensorRT PyTorch TensorFlow JAX ROS2 OpenPCDet MMDetection3D
+dB ms Hz kHz MHz GHz KB MB GB TB kB px ppm FP8 FP16 FP32 FP64 INT8 UINT8 SH MLPs GPUs CPUs FLOPs MACs GFLOPs VRAM RAM
+""".split()}
+ROMAN_NUM = re.compile(r"^[IVX]{1,5}$")
+TOKEN_RE = re.compile(r"(?<![\w\-/])[A-Za-z0-9][A-Za-z0-9]*(?:[\-/][A-Za-z0-9]+)*(?![\w\-])")
+CODE_PAREN = re.compile(r"\((?:[A-Z]|[A-Z]\d{1,2}[a-z]?)\)")
+CODE_SUFFIX = re.compile(r"\b[A-Z][A-Za-z0-9]+-(?:R|RE|re|reimpl|repro|lite|mini|ours|local|v\d)\b")
+CODE_NAMED = re.compile(r"\b(?:protocols?|splits?|subsets?|variants?|config(?:uration)?s?|folds?|runs?|settings?|"
+                        r"groups?|pools?)[ -](?:[A-Z]|\d{1,2}|[IVX]{1,4})\b(?![a-z\-])|\bseeds?[- ]?\d+\b")
+FUNC_WORDS = set("and or of in is are was were the a an to for with on at by that as from than which while but so it its "
+                 "this these those their be been can may will not no into over under per via between both each".split())
+PEER_STOP = set("""the a an of to in on for and or with by from at as is are was were be been being this that these those
+it its their which whose while when where than then thus also both each every all any some such can could may might
+will would should must not no nor we our us they them one two three first second third use used using uses table
+figure fig section sec eq equation shows show shown result results respectively only same more most less least other
+others between within without into over under after before above below have has had do does did so if but however
+therefore because since per via about there here what how why whether either neither method methods approach
+approaches paper work study proposed propose proposes idea key core insight observation keep keeps""".split())
+CORE_CUE = re.compile(r"\b(?:our|the) (?:key |core |central |main |basic )?(?:idea|insight|observation|premise) is\b|"
+                      r"\bthe key (?:idea|insight|observation)\b|\b(?:our|the) (?:key |core |central )(?:idea|insight)\b|"
+                      r"\bwe (?:observe|argue|posit|hypothesi[sz]e) that\b", re.I)
+INTRO_BACKREF = re.compile(r"\((?:see |cf\.? )?(?:Section|Sec\.|§)\s*(?:1|I)\)")
+PROC_WORDS = re.compile(r"\b(?:ablations?|permutations?|comparisons?|controls?|checks?|audits?|protocols?|bootstrap\w*|"
+                        r"intervals?|analys[ie]s|diagnos\w+|rematching|re-?matching|re-?runs?|sanity|leakage|"
+                        r"reproducib\w+|cost accounting|statistical)\b", re.I)
+PROC_VERBS = re.compile(r"\b(?:measure|measures|repeat|repeats|report|reports|evaluate|evaluates|compare|compares|test|"
+                        r"tests|quantify|quantifies|analy[sz]e|analy[sz]es|verify|verifies|audit|audits|document|"
+                        r"documents)\b", re.I)
+RESULT_WORDS = re.compile(r"\b(?:outperform\w*|improv\w+|surpass\w*|exceed\w*|achiev\w+|state[- ]of[- ]the[- ]art|sota|"
+                          r"superior|reduc\w+|rais\w+|increas\w+|higher|lower|better|gains? of)\b", re.I)
+COMPARE_TITLE = re.compile(r"\bcomparisons? (?:with|to|against)\b|\bcompared? (?:with|to)\b|\bstate[- ]of[- ]the[- ]art\b|"
+                           r"\bSOTA\b", re.I)
+REIMPL = re.compile(r"\bre-?implement\w*|\bour (?:own )?implementation\b|\blocal(?:ly)? (?:re-?)?implement\w*|"
+                    r"\breproduc(?:ed|tion) (?:of|by us)\b|\brule-based\b|\bheuristic (?:baselines?|rules?)\b", re.I)
+COMPARATIVE = re.compile(r"\b(?:also |again |still |consistently |significantly |slightly |much |far )*"
+                         r"(?:scores?|performs?|ranks?|runs?|trains?|converges?|generali[sz]es?) "
+                         r"(?:consistently |significantly |slightly |much |far |even )?(?:higher|lower|better|worse|"
+                         r"faster|slower)\b|\b(?:is|are|was|were|remains?|becomes?) (?:also |again |consistently |"
+                         r"significantly |slightly |much |far |even )?(?:higher|lower|better|worse|faster|slower|"
+                         r"larger|smaller|more accurate|less accurate)\b", re.I)
+COMPARE_OBJ = re.compile(r"\bthan\b|\bcompared (?:with|to)\b|\brelative to\b|\bover\b|\bversus\b|\bvs\.?\b|"
+                         r"\bagainst\b|\bthe (?:higher|lower|better|worse|faster|slower|larger|smaller)\b", re.I)
+VAGUE_CHECK = re.compile(r"\b(?:was|were|is|are|has been|have been) (?:all |also |further |then |manually |visually |"
+                         r"carefully |independently )*(?:checked|verified|inspected|validated|examined|reviewed|audited|"
+                         r"confirmed)\b(?!\s+(?:that|whether|to be)\b)", re.I)
+CONVERTED = re.compile(r"\b(?:equivalent to|the equivalent of|equivalently|corresponds? to|amounts? to|"
+                       r"translates? (?:in)?to|worth)\s+(?:about |roughly |approximately |nearly |some |around )?"
+                       r"[\d][\d.,]*", re.I)
+CAUSAL_CLAIM = re.compile(r"\bthis (?:also |further |in turn )?explains\b|\bwhich (?:also )?explains\b|"
+                          r"\bthis is (?:also )?why\b|\bthat is why\b", re.I)
+DOUBT_FACT = re.compile(r"\b(?:can|may|might|could) (?:share|overlap|coincide|co-occur)\b|"
+                        r"\b(?:is|are) not (?:disjoint|independent|held out|separated|exclusive)\b", re.I)
+DEFINED_ELSEWHERE = re.compile(r"\b(?:is|are|was|were) (?:formally |fully |precisely )?defined in (?:the )?"
+                               r"(?:supplement\w*|appendi(?:x|ces)|Section S\d|Appendix [A-Z])|\b(?:definition|"
+                               r"definitions) (?:is|are) (?:given|provided|deferred|left) (?:in|to) (?:the )?"
+                               r"(?:supplement\w*|appendi(?:x|ces))|\bdefined in (?:the )?supplement", re.I)
+
+
+def mark_back(units):
+    """Flag what follows the main text: appendices, supplementary material, declarations."""
+    base = assign_tops(units)
+    back = False
+    for u in units:
+        if u.kind == "heading" and u.level <= base and BACK_TOP.match(u.text):
+            back = True
+        u.back = u.back or back
+    return base
+
+
+def zone_of(u):
+    if u.back:
+        return "back"
+    if u.kind == "abstract":
+        return "abstract"
+    if is_intro(u.top):
+        return "intro"
+    if RELATED_RE.search(u.top or ""):
+        return "related"
+    if CONCL_TOP.match(u.top or ""):
+        return "conclusion"
+    return "body"
+
+
+TXT_CAPTION = re.compile(r"^(?:Table|TABLE|Tab\.|Fig\.|Figure|FIGURE)\s*(?:[A-Z]\.?)?(?:[IVX]+|\d+)\s*[.:|]")
+
+
+def strip_placeholders(s):
+    return AUTHOR_PH_RE.sub(" ", PLACEHOLDER_RE.sub(" ", s))
+
+
+def peer_sentences(units, meta, back=False):
+    """(unit, sentence) pairs of the main text (back=True: of the appendices and declarations instead). A PDF text
+    dump has one unit per line or fragment, so there the prose of a section is joined before it is split into
+    sentences; a block that starts with "Figure 3:" or "Table 2:" is taken as a caption."""
+    out = []
+    kinds = ("prose", "list", "abstract", "caption")
+    if meta.get("paragraphs_reliable") is False:
+        cur, key = [], None
+
+        def flush():
+            if not cur:
+                return
+            txt = re.sub(r"(\w)-\s+(\w)", r"\1\2", " ".join(u.text for u in cur))
+            for s in en_sentences(txt):
+                head = " ".join(s.split()[:3])
+                src = next((u for u in cur if head and head in u.text), cur[0])
+                out.append((src, s))
+        for u in units:
+            if u.kind == "heading":
+                flush()
+                cur = []
+                continue
+            if u.back != back or u.kind not in kinds or not u.text.strip():
+                continue
+            if TXT_CAPTION.match(u.text):
+                flush()
+                cur = []
+                cap = Unit(u.text, u.loc, u.section, "caption", u.line_starts, top=u.top, back=u.back)
+                out += [(cap, s) for s in en_sentences(u.text)]
+                continue
+            k = (u.section, u.kind == "abstract")
+            if cur and k != key:
+                flush()
+                cur = []
+            key = k
+            cur.append(u)
+        flush()
+    else:
+        for u in units:
+            if u.back != back or u.kind not in kinds or not u.text.strip():
+                continue
+            for s in en_sentences(u.text):
+                out.append((u, s))
+    return [(u, strip_placeholders(s)) for u, s in out]
+
+
+def pdf_abstract(text):
+    """The abstract of a PDF text dump: from the word Abstract to the keywords or the introduction heading."""
+    m = re.search(r"\bA ?bstract\b\s*[—:\-.]?\s*|\bA ?BSTRACT\b\s*|摘\s*要\s*[:：]?\s*", text)
+    if not m or m.start() >= 6000:
+        return None
+    rest = text[m.end(): m.end() + 4000]
+    end = re.search(r"\n\s*(Index Terms|Keywords?|Key words|关键词|CCS Concepts|(\d\.?|I\.)?\s*I ?ntroduction\s*\n|"
+                    r"(\d\.?|I\.)?\s*I ?NTRODUCTION\s*\n|\d\s*\n\s*Introduction)", rest)
+    return re.sub(r"(\w)-\s+(\w)", r"\1\2", " ".join(rest[: end.start() if end else 1700].split()))
+
+
+def abstract_of(units, meta, path):
+    if meta.get("paragraphs_reliable") is False:
+        try:
+            raw = Path(path).read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            raw = ""
+        raw = "\n".join(re.sub(r"^\s*\d{1,4}\s{2,}(?=\S)", "", l) for l in raw.splitlines()
+                        if not re.fullmatch(r"\s*\d{1,4}\s*", l))
+        ab = pdf_abstract(raw)
+        if ab:
+            return ab
+    return " ".join(u.text for u in units if u.kind == "abstract").strip()
+
+
+def keywords_of(units, meta, path):
+    """Author keywords (IEEEkeywords, keyword, \\keywords, 'Keywords:' / 'Index Terms—' lines)."""
+    body = ""
+    if meta.get("main"):
+        src = "\n".join(l for _, _, l in expand_tex(meta["main"]))
+        for rx in (r"\\begin\{IEEEkeywords\}(.*?)\\end\{IEEEkeywords\}", r"\\begin\{keywords?\}(.*?)\\end\{keywords?\}",
+                   r"\\keywords?\{((?:[^{}]|\{[^{}]*\})*)\}",
+                   r"\\(?:textbf|noindent\\textbf|emph)\{(?:Index Terms|Keywords?)[^{}]*\}\s*[:—\-–]*(.*?)(?:\n\s*\n|\\end\{abstract\}|\\section)"):
+            m = re.search(rx, src, re.S)
+            if m:
+                body = clean_tex(re.sub(r"\\sep\b|\\and\b|\\quad\b", ",", m.group(1)))
+                break
+    else:
+        try:
+            raw = Path(path).read_text(encoding="utf-8", errors="ignore")[:12000]
+        except OSError:
+            raw = ""
+        raw = "\n".join(re.sub(r"^\s*\d{1,4}\s{2,}(?=\S)", "", l) for l in raw.splitlines()
+                        if not re.fullmatch(r"\s*\d{1,4}\s*", l))
+        m = re.search(r"(?:Index Terms|Keywords?|Key words)\s*[—:\-–]+\s*(.{5,400}?)(?:\n\s*\n|\n\s*(?:\d\.?|I\.)\s*"
+                      r"I ?ntroduction|\n\s*(?:\d\.?|I\.)\s*I ?NTRODUCTION|$)", raw, re.S | re.I)
+        if m:
+            body = re.sub(r"(\w)-\s*\n\s*(\w)", r"\1\2", m.group(1))
+    kws = [re.sub(r"\s+", " ", k).strip(" .") for k in re.split(r"[,;·•]", body)]
+    return [k for k in kws if 2 < len(k) < 60]
+
+
+def norm_term(s):
+    return re.sub(r"[\s\-–—/]+", " ", s.lower()).strip()
+
+
+def keyword_hit(kw, text_norm):
+    """A keyword counts as used when its first two words (or its only word) appear, whatever the hyphenation."""
+    toks = [t[:-1] if len(t) > 4 and t.endswith("s") else t for t in norm_term(kw).split()]
+    if not toks:
+        return False
+    key = toks[:2]
+    return re.search(r"\b" + r"s?\s+".join(re.escape(t) for t in key) + r"s?\b", text_norm) is not None
+
+
+def is_proper(tok):
+    """True for acronyms and CamelCase names (SACR, PSM, CenterPoint), False for plain or Title-Case words."""
+    for part in re.split(r"[\-/]", tok):
+        p = part[:-1] if len(part) > 2 and part.endswith("s") and part[:-1].isupper() else part
+        if len(p) < 2 or ROMAN_NUM.match(p) or p.lower() in GENERIC_TERMS or re.fullmatch(r"\d+[A-Za-z]{1,2}", p):
+            continue
+        ups = sum(c.isupper() for c in p)
+        if ups >= 2 or (ups >= 1 and any(c.isupper() for c in p[1:])):
+            return True
+    return False
+
+
+def defined_in(tok, text):
+    t = re.escape(tok)
+    return bool(re.search(r"\(\s*%s\s*\)|\b%s\s*\(|\b%s,? (?:short for|which stands for|i\.e\.)" % (t, t, t), text)
+                or re.search(r"\b(?:propos|present|introduc|call|nam|term|dub|denot)\w*\s+(?:\w+\s+){0,3}%s\b" % t, text))
+
+
+def line_pieces(units, meta):
+    """Text pieces whose word boundaries can be trusted. In a PDF text dump a hyphen at a line end may be a
+    soft hyphen, so the fragment before it and the one after it are dropped."""
+    out = []
+    for u in units:
+        if u.kind == "refs" or not u.text.strip():
+            continue
+        if meta.get("paragraphs_reliable") is False and u.line_starts:
+            cuts = [o for o, _ in u.line_starts] + [len(u.text)]
+            prev_broken = False
+            for a, b in zip(cuts, cuts[1:]):
+                piece = u.text[a:b].strip()
+                broken = piece.endswith("-")
+                if broken:
+                    piece = re.sub(r"\S+$", "", piece)
+                if prev_broken:
+                    piece = re.sub(r"^\S+", "", piece)
+                prev_broken = broken
+                if piece.strip():
+                    out.append(piece.strip())
+        else:
+            out.append(u.text)
+    return out
+
+
+def hyphen_variants(pieces):
+    """Words written both hyphenated and joined (re-ranking / reranking), and compounds written hyphenated and
+    spaced in the same position (pseudo-label selection / pseudo label selection)."""
+    flat = "\n".join(pieces)
+    low = flat.lower()
+    words = {}
+    for m in re.finditer(r"(?<![\w\-])[a-z]{3,}(?![\w\-])", low):
+        words[m.group(0)] = words.get(m.group(0), 0) + 1
+    comp = {}
+    for m in re.finditer(r"(?<![\w\-])[a-z]{2,}(?:-[a-z]{2,}){1,2}(?![\w\-])", low):
+        comp.setdefault(m.group(0), []).append(m.end())
+    joined, spaced = [], []
+    seen = set()
+    for h, ends in sorted(comp.items(), key=lambda kv: -len(kv[1])):
+        base = h[:-1] if h.endswith("s") and not h.endswith("ss") else h
+        if base in seen:
+            continue
+        seen.add(base)
+        hn = sum(len(v) for k, v in comp.items() if k in (base, base + "s"))
+        j = base.replace("-", "")
+        jn = words.get(j, 0) + words.get(j + "s", 0)
+        if jn and len(j) >= 7:
+            joined.append((base, hn, j, jn))
+        if base.count("-") != 1:
+            continue
+        a, b = base.split("-")
+        if a in FUNC_WORDS or b in FUNC_WORDS:
+            continue
+        sp = [m for m in re.finditer(r"(?<![\w\-])%s\s+%ss?(?![\w\-])" % (re.escape(a), re.escape(b)), low)]
+        if len(sp) < 2 or hn < 2:
+            continue
+
+        def nxt(pos):
+            m = re.match(r"\s*([a-z]+|[.,;:)])", low[pos:pos + 40])
+            return m.group(1) if m else None
+        hy_next = {nxt(e) for k, v in comp.items() if k in (base, base + "s") for e in v}
+        sp_next = {nxt(m.end()) for m in sp}
+        common = {w for w in hy_next & sp_next if w and w not in FUNC_WORDS}
+        if common:
+            spaced.append((base, hn, a + " " + b, len(sp)))
+    return joined[:10], spaced[:10]
+
+
+def load_terms(path):
+    """Term table: markdown rows with a column for the one name to use and a column for the aliases to drop
+    (research/outline.md, item 10), or plain lines 'name: alias; alias'. Returns [(name, [aliases])]."""
+    try:
+        lines = Path(path).read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return []
+    out, ic, ia = [], None, None
+    for l in lines:
+        s = l.strip()
+        if s.startswith("|"):
+            cs = [c.strip() for c in s.strip("|").split("|")]
+            if all(re.fullmatch(r":?-{2,}:?", c or "-") for c in cs):
+                continue
+            hc = next((i for i, c in enumerate(cs) if re.search(r"统一|叫法|采用|canonical|use this|preferred", c, re.I)), None)
+            ha = next((i for i, c in enumerate(cs) if re.search(r"别名|不再使用|不用|禁用|alias|avoid|variants?|drop", c, re.I)), None)
+            if hc is not None and ha is not None and hc != ha:
+                ic, ia = hc, ha
+                continue
+            if ic is not None and max(ic, ia) < len(cs):
+                name = re.sub(r"[`*“”\"]", "", cs[ic]).strip()
+                al = [re.sub(r"[`*“”\"]", "", a).strip() for a in re.split(r"[,;、；，]|\s/\s", cs[ia])]
+                al = [a for a in al if a and not re.fullmatch(r"[-—–无]|none|n/a", a, re.I) and norm_term(a) != norm_term(name)]
+                if name and al and re.search(r"[A-Za-z]", name):
+                    out.append((name, al))
+            continue
+        if not s:
+            ic = ia = None
+        if Path(path).suffix.lower() != ".md":
+            m = re.match(r"^[-*]?\s*([A-Za-z][^:：=]{1,60}?)\s*(?:=>|->|:|：)\s*(.+)$", s)
+            if m:
+                al = [a.strip() for a in re.split(r"[,;、；，]", m.group(2)) if a.strip()]
+                if al:
+                    out.append((m.group(1).strip(), al))
+    return out
+
+
+def term_rx(term):
+    parts = [re.escape(p) for p in re.split(r"[\s\-–—]+", term.strip()) if p]
+    return re.compile(r"(?<![\w\-])" + r"[\s\-–—]+".join(parts) + r"(?:s|es)?(?![\w\-])", re.I) if parts else None
+
+
+def content_stems(s):
+    out = set()
+    for w in re.findall(r"[A-Za-z][A-Za-z\-']{2,}", s.lower()):
+        if w in PEER_STOP or len(w) < 4:
+            continue
+        for suf in ("ings", "ing", "edly", "ed", "ies", "es", "s", "ly"):
+            if w.endswith(suf) and len(w) - len(suf) >= 4:
+                w = w[:len(w) - len(suf)] + ("y" if suf == "ies" else "")
+                break
+        out.add(w)
+    return out
+
+
+def check_terms(units, meta, path, cfg, sents):
+    F = []
+    stats = {}
+    ab = strip_placeholders(abstract_of(units, meta, path))
+    ab_loc = next((u.loc for u in units if u.kind == "abstract"), "摘要")
+    intro = [s for u, s in sents if zone_of(u) == "intro" and u.kind != "caption"]
+    if ab and sum(c.isascii() and c.isalpha() for c in ab) >= 0.6 * max(1, len(ab.replace(" ", ""))):
+        ab_s = en_sentences(ab)
+        # mechanical check 4: every proper noun of the abstract is defined there or is a general term
+        toks = []
+        for m in TOKEN_RE.finditer(ab):
+            t = m.group(0)
+            if is_proper(t) and t not in toks:
+                toks.append(t)
+        undefined = [t for t in toks if not defined_in(t, ab) and not any(
+            defined_in(p, ab) for p in re.split(r"[\-/]", t) if len(p) > 1)]
+        stats["abstract_proper_nouns"] = toks
+        if undefined:
+            acr = any(sum(c.isupper() for c in t) >= 0.6 * sum(c.isalpha() for c in t) for t in undefined)
+            F.append(Finding("T", "中" if acr else "低", ab_loc, "摘要", "、".join(undefined[:10]),
+                             "摘要里的专有名词：逐个核对是否在摘要内有定义，或者本身是领域通用词；内部代号、复现变体名"
+                             "不进摘要（writing.md 第 6 节第 1、4 条）"))
+        # rule 1: the first two sentences place the paper with general terms
+        own = [t for t in toks if defined_in(t, ab)]
+        first2 = " ".join(ab_s[:2])
+        early = [t for t in own if re.search(r"(?<![\w\-])%s(?![\w\-])" % re.escape(t), ab_s[0] if ab_s else "")]
+        if early:
+            F.append(Finding("T", "中", ab_loc, "摘要", (ab_s[0][:60] + "…"),
+                             f"摘要第一句就出现本文的方法名或自造词（{'、'.join(early)}）：前两句用领域通用词定位问题，"
+                             "方法名放到提出方法的那一句（第 1 条）"))
+        kws = keywords_of(units, meta, path)
+        stats["keywords"] = kws
+        if len(kws) >= 3:
+            fn = norm_term(first2)
+            hit = [k for k in kws if keyword_hit(k, fn)]
+            stats["keywords_in_first_two_sentences"] = hit
+            if len(hit) < 2:
+                miss = [k for k in kws if k not in hit][:4]
+                F.append(Finding("T", "中", ab_loc, "摘要", first2[:70] + "…",
+                                 f"摘要前两句只用到 {len(hit)} 个关键词（{'、'.join(hit) or '无'}），没有出现："
+                                 f"{'、'.join(miss)}。前两句用领域通用词定位问题，让审稿人一眼能把文章归类（第 1 条）"))
+            if intro:
+                hit_i = [k for k in kws if keyword_hit(k, norm_term(" ".join(intro[:2])))]
+                if not hit_i:
+                    F.append(Finding("T", "低", "引言开头", "引言", " ".join(intro[:2])[:70] + "…",
+                                     "引言前两句没有出现任何关键词：用领域通用词交代任务，再引出本文的问题（第 1 条）"))
+    # rule 4: internal experiment codes stay in the tables
+    seen_codes = set()
+    for u, s in sents:
+        z = zone_of(u)
+        if z not in ("abstract", "intro", "conclusion") or u.kind == "caption":
+            continue
+        for rx, sev in ((CODE_PAREN, "中"), (CODE_SUFFIX, "中"), (CODE_NAMED, "低")):
+            for m in rx.finditer(s):
+                if (z, m.group(0)) in seen_codes:
+                    continue
+                seen_codes.add((z, m.group(0)))
+                where = {"abstract": "摘要", "intro": "引言", "conclusion": "结论"}[z]
+                F.append(Finding("T", sev, u.loc, u.section, snippet(s, m.start(), m.end(), 30),
+                                 f"{where}里疑似内部实验代号（评估集缩写、协议名、种子编号、复现变体名）：这类代号只在表格里用，"
+                                 "这里改成说得出含义的描述（第 4 条）"))
+    # rule 2 and mechanical check 1: one name per concept
+    pieces = line_pieces(units, meta)
+    joined, spaced = hyphen_variants(pieces)
+    stats["hyphen_variants"] = [f"{a}×{an} / {b}×{bn}" for a, an, b, bn in joined + spaced]
+    if joined:
+        dump = meta.get("paragraphs_reliable") is False
+        F.append(Finding("T", "提示" if dump else "中", "全文", "", "；".join(f"{a} ×{an}、{b} ×{bn}" for a, an, b, bn in joined[:6]),
+                         "同一个词有连字符和不带连字符两种写法：全文（含标题、表头、图注、补充材料）统一成一种（第 2 条）"
+                         + ("；这是从 PDF 转出的文本，行末的连字符可能被吞掉，对着原稿确认" if dump else "")))
+    if spaced:
+        F.append(Finding("T", "低", "全文", "", "；".join(f"{a} ×{an}、{b} ×{bn}" for a, an, b, bn in spaced[:6]),
+                         "同一个复合词在相同位置有带连字符和分开写两种写法：统一成一种（第 2 条）"))
+    terms = load_terms(cfg["terms"]) if cfg.get("terms") else []
+    if terms:
+        text_units = [u for u in units if u.kind != "refs" and u.text.strip()]
+        table = []
+        for name, aliases in terms:
+            rx = term_rx(name)
+            n_name = sum(len(rx.findall(u.text)) for u in text_units) if rx else 0
+            used = []
+            for a in aliases:
+                ra = term_rx(a)
+                if not ra:
+                    continue
+                locs = [u.loc for u in text_units if ra.search(u.text)]
+                n = sum(len(ra.findall(u.text)) for u in text_units)
+                if n:
+                    used.append((a, n, locs[0]))
+            table.append({"term": name, "count": n_name, "aliases": {a: n for a, n, _ in used}})
+            if used:
+                F.append(Finding("T", "中", used[0][2], "", f"{name} ×{n_name}；" + "、".join(f"{a} ×{n}" for a, n, _ in used),
+                                 f"同一个概念有 {1 + len(used)} 种叫法：统一成“{name}”，第一次出现时给出定义（第 2 条；"
+                                 "术语表见提纲第 10 项）"))
+        stats["terms"] = table
+    elif cfg.get("terms") is None:
+        stats["terms"] = None
+    # rule 5: a term that is defined is used afterwards
+    everything = " ".join(u.text for u in units if u.kind != "refs")
+    unused = []
+    for m in DEFN_RE.finditer(everything):
+        acr = m.group(2)
+        initials = "".join(w[0] for w in re.split(r"[\s\-]+", m.group(1)) if w).upper()
+        if sum(c.isupper() for c in acr) < 2 or acr[0] not in initials or acr.lower() in GENERIC_TERMS or acr in unused:
+            continue
+        if len(re.findall(r"(?<![\w\-])%s(?:s|es)?(?![\w\-])" % re.escape(acr), everything)) <= 1:
+            unused.append(acr)
+    if unused:
+        F.append(Finding("T", "低", "全文", "", "、".join(unused[:10]),
+                         "这些缩写定义之后没有再用到：删掉定义，直接写全称（第 5 条）"))
+    # rule 2: the name of a variant or of a comparison path does not stand alone as the subject
+    for u in units:
+        if u.kind != "prose":
+            continue
+        for m in VARIANT_SUBJECT.finditer(u.text):
+            if m.group(1) in FUNC_WORDS or m.group(1) in ("there", "here", "then", "thus", "hence", "also", "however"):
+                continue
+            F.append(Finding("T", "低", u.loc_at(m.start()), u.section, snippet(u.text, m.start(), m.end(), 24),
+                             "句子以小写的变体名或路径名开头：变体和对照路径的名字不单独当主语，前面带上方法名"
+                             "（不写 fused saves…，写 SDFP fused saves…）（第 2 条）"))
+    # rule 2 / 3 / 32: acronyms that are never expanded
+    body = " ".join(s for u, s in sents)
+    counts = {}
+    caps_run = re.compile(r"[A-Z]{2,}[,:;]?\s+(?:[-–]\s+)?$|^\s+(?:[-–]\s+)?[A-Z]{2,}\b")
+    for m in TOKEN_RE.finditer(body):
+        t = m.group(0)
+        if caps_run.search(body[max(0, m.start() - 24):m.start()]) or caps_run.match(body[m.end():m.end() + 24]):
+            continue
+        if re.fullmatch(r"[A-Z][A-Z0-9]{1,6}s?", t) and not ROMAN_NUM.match(t) and not re.fullmatch(r"[A-Z]\d{1,3}", t):
+            t = t[:-1] if t.endswith("s") and len(t) > 3 else t
+            if t.lower() not in GENERIC_TERMS:
+                counts[t] = counts.get(t, 0) + 1
+    undefined = [t for t, n in counts.items() if n >= 3 and not defined_in(t, body)
+                 and not re.search(r"\b%s\s*\[\d" % re.escape(t), body)]
+    if undefined:
+        F.append(Finding("T", "低", "全文", "", "、".join(sorted(undefined, key=lambda t: -counts[t])[:12]),
+                         "这些缩写用了三次以上，没有找到展开或定义：第一次出现时给出全称；是方法名或数据集名并且带引用时可以忽略"
+                         "（第 2、3、32 条）"))
+    return F, stats
+
+
+def check_claims(units, meta, path, cfg, sents):
+    F = []
+    stats = {}
+    # rule 8: the core claim is stated in full two or three times; no "(Section 1)" back references that repeat it
+    back = []
+    for u, s in sents:
+        if zone_of(u) in ("intro", "abstract"):
+            continue
+        for m in INTRO_BACKREF.finditer(s):
+            back.append((u, s, m))
+    intro_names = {n for n in meta.get("sec_labels", {}).values() if is_intro(n)}
+    tex_back = [(lab, loc, sec) for lab, loc, sec in meta.get("sec_backrefs", [])
+                if (meta.get("sec_labels", {}).get(lab) in intro_names or re.search(r"intro", lab, re.I))
+                and not is_intro(sec)]
+    stats["intro_backrefs"] = len(back) + len(tex_back)
+    for u, s, m in back:
+        F.append(Finding("R", "中", u.loc, u.section, snippet(s, m.start(), m.end(), 60),
+                         "用“(Section 1)”回指来重复引言的论点：删去回指和它带的复述，这一句直接讲本节要做的事（第 8 条）"))
+    for lab, loc, sec in tex_back:
+        F.append(Finding("R", "中", loc, sec, f"(Section \\ref{{{lab}}})",
+                         "用回指引言来重复论点：删去回指和它带的复述，这一句直接讲本节要做的事（第 8 条）"))
+    seed = next(((u, s) for u, s in sents if zone_of(u) == "intro" and u.kind != "caption" and CORE_CUE.search(s)), None)
+    if seed:
+        sc = content_stems(seed[1])
+        need = max(4, (len(sc) + 1) // 2)
+        where, hits = {}, []
+        for u, s in sents:
+            z = zone_of(u)
+            if u.kind == "caption" or z == "abstract":
+                continue
+            if len(content_stems(s) & sc) >= min(need, len(sc)) and len(sc) >= 4:
+                hits.append((u, s, z))
+                where[z] = where.get(z, 0) + 1
+        # the introduction states the idea once however many sentences it takes; elsewhere every sentence counts
+        times = (1 if where.get("intro") else 0) + sum(n for z, n in where.items() if z != "intro")
+        zn = {"intro": "引言", "related": "相关工作", "body": "方法和实验", "conclusion": "结论"}
+        stats["core_claim"] = {"seed": seed[1][:160], "statements": times,
+                               "by_zone": {zn.get(z, z): n for z, n in where.items()}}
+        places = "、".join(f"{zn.get(z, z)} {n} 句" for z, n in where.items())
+        extra = [(u, s) for u, s, z in hits if z in ("related", "body")]
+        if times > 3:
+            F.append(Finding("R", "中", extra[0][0].loc if extra else seed[0].loc, "",
+                             "；".join(s[:60] + "…" for _, s in extra[:3]) or seed[1][:60] + "…",
+                             f"核心论点（引言里的核心想法句）疑似陈述了 {times} 次（{places}）：完整陈述留引言、方法概述和结论各一次，"
+                             "其余删去，或改成不复述论点的衔接句（第 8 条）"))
+        else:
+            F.append(Finding("R", "提示", seed[0].loc, "引言", seed[1][:60] + "…",
+                             f"核心论点的陈述次数：{times}（{places}）；常态是引言、方法概述、结论各一次"))
+    else:
+        stats["core_claim"] = None
+        if any(zone_of(u) == "intro" for u, _ in sents):
+            F.append(Finding("R", "提示", "引言", "引言", "", "没有找到核心想法句（Our key idea is … / The key insight is …）："
+                             "未统计核心论点的陈述次数，改稿时人工数一遍（第 8 条）"))
+    # rule 9: each contribution item is one method contribution; the last one gives the main result
+    items = contribution_items(units, meta)
+    stats["contribution_items"] = len(items)
+    for k, (u, text) in enumerate(items):
+        last = k == len(items) - 1
+        proc = sorted({m.group(0).lower() for m in PROC_WORDS.finditer(text)})
+        if not last and len(proc) >= 2:
+            F.append(Finding("R", "中", u.loc, "引言", text[:60] + "…",
+                             f"贡献第 {k + 1} 条里列了实验流程或内部检查项（{'、'.join(proc[:5])}）：每条讲一个方法贡献，"
+                             "检查项和实验细节留给实验一节（第 9 条）"))
+        if last and len(items) >= 2:
+            has_num = bool(RESULT_CUE.search(text))
+            if PROC_VERBS.search(text) and not RESULT_WORDS.search(text) and not has_num:
+                F.append(Finding("R", "中", u.loc, "引言", text[:60] + "…",
+                                 "最后一条贡献写的是评测流程：改成主要结果（在哪个数据集上、比谁、提升多少）（第 9 条）"))
+            elif not has_num:
+                F.append(Finding("R", "低", u.loc, "引言", text[:60] + "…",
+                                 "最后一条贡献没有给出主要结果的数字：写清数据集、比较对象和提升幅度（第 9 条）"))
+    # rule 12: the conclusion gives the main result first, then scope and conditions
+    concl = [s for u, s in sents if zone_of(u) == "conclusion" and u.kind != "caption"]
+    if len(concl) >= 2 and not any(RESULT_CUE.search(x) for x in concl[:3]):
+        cu = next(u for u, s in sents if zone_of(u) == "conclusion" and u.kind != "caption")
+        F.append(Finding("R", "低", cu.loc, cu.section, concl[0][:60] + "…",
+                         "结论的前三句里没有主结果的数字：结论先写主结果，再写推广范围和适用条件（第 12 条）"))
+    # rule 10, 11: a title that promises a comparison with published methods
+    heads = [u for u in units if u.kind == "heading" and not u.back and COMPARE_TITLE.search(u.text)
+             and not RELATED_RE.search(u.top or "") and not is_intro(u.top)]
+    for h in heads:
+        body_u = [u for u in units if u.section == h.text and u.kind in ("prose", "list", "caption", "table")]
+        txt = " ".join(u.text for u in body_u)
+        if meta.get("cite_secs") is not None:
+            cites = {k for ks, sec in meta["cite_secs"] if sec == h.text for k in ks}
+        else:
+            cites = {n for m in CITE_BRACKET.finditer(txt) for n in _expand(m.group(1))}
+        re_m = REIMPL.search(txt)
+        if re_m or len(cites) < 2:
+            why = f"正文提到 {re_m.group(0)}" if re_m else f"这一节只引用了 {len(cites)} 篇文献"
+            F.append(Finding("R", "中", h.loc, h.text, h.text,
+                             f"节标题承诺与同类方法对比，{why}：核对表里是不是这些方法的公开数字；只有规则基线或自己的复现时，"
+                             "标题改成与内容一致的说法，并在实验设置里用一句有因果的话说明为什么不比公开数字（第 10、11 条）"))
+    return F, stats
+
+
+def contribution_items(units, meta):
+    """The items of the contribution list in the introduction, as (unit, text)."""
+    intro = [u for u in units if is_intro(u.top) and not u.back]
+    items, i = [], 0
+    while i < len(intro):
+        u = intro[i]
+        if u.kind == "list" and u.text.strip():
+            text, j = u.text, i + 1
+            if meta.get("paragraphs_reliable") is False:      # the rest of the item sits in the following lines
+                while j < len(intro) and intro[j].kind == "prose":
+                    text += " " + intro[j].text
+                    j += 1
+            items.append((u, re.sub(r"(\w)-\s+(\w)", r"\1\2", text)))
+            i = j
+        else:
+            if items and u.kind == "heading":
+                break
+            i += 1
+    return items if len(items) >= 2 else []
+
+
+def check_voice(units, meta, path, cfg, sents):
+    F = []
+    counts = {}
+    # appendices: a substantive disclosure stays (rule 12), as one objective Data use statement rather than a log
+    log_like = []
+    for u, s in peer_sentences(units, meta, back=True):
+        for sev, rx, msg in LOG_RULES:
+            m = rx.search(s)
+            if not m or sev == "低":
+                continue
+            if msg is LOG_SELF:
+                F.append(Finding("L", "中", u.loc, u.section, snippet(s, m.start(), m.end(), 44),
+                                 f"{LOG_SELF}（命中：{m.group(0)}）"))
+            elif msg in (LOG_TIMELINE, LOG_PREREG):
+                log_like.append((u, s, m))
+            break
+    if len(log_like) >= 2:
+        u, s, m = log_like[0]
+        F.append(Finding("L", "中", u.loc, u.section, "；".join(snippet(s2, m2.start(), m2.end(), 18) for _, s2, m2 in log_like[:4]),
+                         f"附录里有 {len(log_like)} 句时间线式的披露：实质性的披露（设计阶段用过评估集标注、哪些分析是事后追加的）不删，"
+                         "压缩成附录开头一段客观的数据使用说明，不逐条记录先后顺序（第 17 条）"))
+    for u, s in sents:
+        hits = {}          # message -> [severity, phrases, offset]: one row per kind of problem in a sentence
+        for sev, rx, msg in LOG_RULES:
+            for m in rx.finditer(s):
+                w = m.group(0).lower()
+                counts[w] = counts.get(w, 0) + 1
+                h = hits.setdefault(msg, [sev, [], m.start()])
+                if SEV_ORDER[sev] < SEV_ORDER[h[0]]:
+                    h[0] = sev
+                if not any(m.group(0).lower() in q.lower() for q in h[1]):
+                    h[1].append(m.group(0))
+        for msg, (sev, phrases, off) in hits.items():
+            F.append(Finding("L", sev, u.loc, u.section, snippet(s, off, off + len(phrases[0]), 44),
+                             f"{msg}（命中：{'、'.join(phrases[:4])}）"))
+        if zone_of(u) == "conclusion":
+            m = GAP_RULES.search(s)
+            if m:
+                F.append(Finding("L", "中", u.loc, u.section, snippet(s, m.start(), m.end(), 44), LOG_GAP))
+    # rule 21: captions and table notes describe; they carry no disclaimers
+    for u in units:
+        if u.kind == "caption" or (meta.get("paragraphs_reliable") is False and TXT_CAPTION.match(u.text)):
+            m = CAPTION_DISCLAIM.search(u.text)
+            if m:
+                F.append(Finding("L", "中", u.loc, u.section, snippet(u.text, m.start(), m.end(), 44), LOG_CAPTION))
+    # rule 14: no Pass / Outcome column
+    for u in units:
+        if u.kind == "refs":
+            continue
+        cells = re.split(r"&|\\\\|\|", u.text) if u.kind == "table" else [u.text]
+        hit = next((c.strip() for c in cells if re.fullmatch(r"\s*(?:Pass(?:ed)?(?:\s*/\s*Fail)?|Pass\?|Outcome|Verdict|"
+                                                             r"Criterion met|Target met|Met\??)\s*", c)), None)
+        if hit:
+            F.append(Finding("L", "中", u.loc, u.section, hit, LOG_ACCEPT))
+    tp = [(u, s) for u, s in sents if THIRD_PARTY.search(s)]
+    if len(tp) > 1:
+        F.append(Finding("L", "低", tp[1][0].loc, tp[1][0].section, tp[1][1][:70] + "…",
+                         f"对第三方实现的适用范围声明出现了 {len(tp)} 次：全文最多写一次（第 21 条）"))
+    # mechanical checks: the two word lists, counted over the whole text
+    whole = " ".join(u.text for u in units if u.kind != "refs")
+    wl = {name: len(re.findall(rx, whole, re.I)) for name, rx in LOG_WORDLIST}
+    ll = {name: len(re.findall(rx, whole, re.I)) for name, rx in LIMIT_WORDLIST}
+    wl, ll = {k: v for k, v in wl.items() if v}, {k: v for k, v in ll.items() if v}
+    if wl or ll:
+        parts = []
+        if wl:
+            parts.append("日志/验收词表：" + "、".join(f"{k} ×{v}" for k, v in wl.items()))
+        if ll:
+            parts.append("自我限定词表：" + "、".join(f"{k} ×{v}" for k, v in ll.items()))
+        F.append(Finding("L", "提示", "全文", "", "；".join(parts),
+                         "两张词表的全文计数（含表格、图注和附录）：逐个搜索，确认是不是在讲研究过程、验收或自我限定；"
+                         "joint、target、condition、negative 这类词多数是正常用法，只改属于这三类的（第 13、14、22 条）"))
+    return F, {"log_words": dict(sorted(counts.items(), key=lambda kv: -kv[1])[:20]), "log_wordlist": wl, "limit_wordlist": ll}
+
+
+def check_sentences(units, meta, path, cfg, sents):
+    F = []
+    for u, s in sents + peer_sentences(units, meta, back=True):
+        if u.kind == "caption":
+            continue
+        m = COMPARATIVE.search(s)
+        if m and not COMPARE_OBJ.search(s) and not re.search(
+                r"\b(?:lower|higher|larger|smaller|more|less)\b(?:\s+\w+){0,2}[\s\-]*(?:is|are|=)[\s\-]*better\b", s, re.I):
+            F.append(Finding("V", "低", u.loc, u.section, snippet(s, m.start(), m.end(), 40),
+                             "比较级没有写出比较对象：写明比谁（第 27 条）"))
+        m = VAGUE_CHECK.search(s)
+        if m:
+            F.append(Finding("V", "低", u.loc, u.section, snippet(s, m.start(), m.end(), 40),
+                             "含糊的动作句：写明做了什么、检查了什么、为什么做；说不清就删（第 35 条）"))
+        m = CONVERTED.search(s)
+        if m and not re.search(r"\b(?:because|since|computed|obtained|derived|dividing|multipl|i\.e\.|at \d|per )", s, re.I):
+            F.append(Finding("V", "低", u.loc, u.section, snippet(s, m.start(), m.end(), 40),
+                             "换算出来的量：用一句话说清是怎么算的（第 34 条）"))
+        m = DOUBT_FACT.search(s)
+        if m:
+            F.append(Finding("V", "低", u.loc, u.section, snippet(s, m.start(), m.end(), 40),
+                             "单独抛出、会引发质疑或看不出用意的句子：说明用意并并入相关描述，否则删掉；段尾句尤其要看（第 33 条）"))
+        m = CAUSAL_CLAIM.search(s)
+        if m:
+            F.append(Finding("V", "低", u.loc, u.section, snippet(s, m.start(), m.end(), 40),
+                             "连接词声称了因果：确认前后确实有因果关系，没有就改成并列陈述（第 31 条）"))
+        m = DEFINED_ELSEWHERE.search(s)
+        if m:
+            F.append(Finding("V", "中", u.loc, u.section, snippet(s, m.start(), m.end(), 40),
+                             "正文用到的量只在补充材料或附录里定义：第一次用到时就在正文定义（第 32 条）"))
+    return F, {}
+
+
+def table_rows(u):
+    """(row label, [numbers with decimals]) of a LaTeX table unit."""
+    out = []
+    for row in re.split(r"\\\\", u.raw or u.text):
+        cells = [re.sub(r"\s+", " ", c).strip() for c in row.split("&")]
+        if len(cells) < 2 or not re.search(r"[A-Za-z]", cells[0]):
+            continue
+        vals = []
+        for c in cells[1:]:
+            m = re.match(r"^[^\d+\-−]*([+\-−]?\d+\.\d+)", c)
+            if m:
+                vals.append(m.group(1))
+        if vals:
+            out.append((norm_term(cells[0]), vals))
+    return out
+
+
+def check_supplement(units, meta, path, cfg, sents):
+    F = []
+    stats = {}
+    back_s = peer_sentences(units, meta, back=True)
+    # rule 23, 25: organised by question, not by round or version; superseded results are deleted
+    seen = set()
+    for u in units:
+        if u.back and u.kind == "heading" and SUPP_ROUND.search(u.text):
+            F.append(Finding("M", "中", u.loc, u.text, u.text, "补充材料的小节按实验轮次或版本命名：改成按问题组织（第 23 条）"))
+    for u, s in back_s:
+        m = SUPP_ROUND.search(s)
+        if m and (u.loc, m.group(0).lower()) not in seen:
+            seen.add((u.loc, m.group(0).lower()))
+            F.append(Finding("M", "中", u.loc, u.section, snippet(s, m.start(), m.end(), 44),
+                             "补充材料按问题组织，不按实验轮次或版本，不写 retains the original/earlier …；"
+                             "已被新实验取代、本身又有测量缺陷的旧结果直接删掉（第 23、25 条）"))
+    reliable = meta.get("paragraphs_reliable") is not False
+    # rule 24: a number appears in one table only
+    if reliable:
+        tabs = [(u, table_rows(u)) for u in units if u.kind == "table"]
+        tabs = [(u, r) for u, r in tabs if r]
+        dup_pairs = 0
+        for i in range(len(tabs)):
+            for j in range(i + 1, len(tabs)):
+                (ua, ra), (ub, rb) = tabs[i], tabs[j]
+                if not (ua.back or ub.back):
+                    continue          # a baseline row repeated between two tables of the main text is common practice
+                a = {(lab, v) for lab, vs in ra for v in vs}
+                shared = sorted(a & {(lab, v) for lab, vs in rb for v in vs})
+                if len(shared) >= 3:
+                    dup_pairs += 1
+                    F.append(Finding("M", "中" if ua.back and ub.back else "低", f"{ua.loc} 与 {ub.loc}", "",
+                                     "；".join(f"{lab}: {v}" for lab, v in shared[:4]),
+                                     f"两张表里有 {len(shared)} 个相同的数值（行名也相同）：每个数字只在一张表里出现，多轮实验共用的"
+                                     "基线值合并到一张表，按类别的细表每个数据集合并成一张（第 24 条）"))
+        stats["tables_sharing_values"] = dup_pairs
+        # rule 26: the same experiment written twice (a merge leftover): two paragraphs that open alike
+        firsts = []
+        for u in units:
+            if u.kind != "prose":
+                continue
+            ss = en_sentences(u.text)
+            if ss:
+                c = content_stems(ss[0])
+                if len(c) >= 6:
+                    firsts.append((u, ss[0], c))
+        twins = 0
+        for i in range(len(firsts)):
+            for j in range(i + 1, len(firsts)):
+                (ua, sa, ca), (ub, sb, cb) = firsts[i], firsts[j]
+                if len(ca & cb) / len(ca | cb) >= 0.75:
+                    twins += 1
+                    F.append(Finding("M" if (ua.back or ub.back) else "R", "中", f"{ua.loc} 与 {ub.loc}", ub.section,
+                                     sa[:50] + "… / " + sb[:50] + "…",
+                                     "两段的首句几乎相同，可能是同一实验写了两遍（合并时的残留）：只保留更完整的那段（第 26 条）"))
+        stats["twin_paragraphs"] = twins
+    return F, stats
+
+
+def check_peer(units, meta, path, cfg):
+    cfg = cfg or {}
+    if cfg.get("supplement"):
+        for u in units:
+            u.back = True
+    mark_back(units)
+    sents = peer_sentences(units, meta)
+    F, stats = [], {}
+    for fn in (check_terms, check_claims, check_voice, check_supplement, check_sentences):
+        f, st = fn(units, meta, path, cfg, sents)
+        F += f
+        stats.update(st)
+    meta["peer"] = stats
+    return F
+
+
 # --------------------------------------------------------------------------- report
 NAMES = {"Q": "疑问句", "A": "自我削弱", "B": "过度对冲", "C": "替审稿人总结弱点", "E": "过程叙述",
          "I": "改动前后混写", "J1": "文件名/路径/代码标识符", "J2": "条目式分段", "J3": "引用顺序", "K": "摘要三件事",
-         "S": "结构与篇幅", "D": "数字的用法", "P": "占位符"}
+         "S": "结构与篇幅", "D": "数字的用法", "P": "占位符", "T": "术语与定位", "R": "论点与结构",
+         "L": "日志、验收和自我限定的口吻", "M": "补充材料组织", "V": "句子可读性"}
 
 
 def report(path, findings, maxn):
@@ -1443,7 +2414,7 @@ def report(path, findings, maxn):
     by_code = {}
     for f in findings:
         by_code.setdefault(f.code, []).append(f)
-    for code in ["S", "D", "P", "Q", "A", "B", "C", "E", "I", "J1", "J2", "J3", "K"]:
+    for code in ["S", "D", "P", "T", "R", "L", "M", "V", "Q", "A", "B", "C", "E", "I", "J1", "J2", "J3", "K"]:
         fs = by_code.get(code)
         if not fs:
             continue
@@ -1477,6 +2448,11 @@ def main(argv=None):
                          "(default for S: 高 for journals, 中 for conferences)")
     ap.add_argument("--stats", action="store_true", help="print the measured structure as JSON and exit")
     ap.add_argument("--year", type=int, help="current year for the 'recent references' count (default: today)")
+    ap.add_argument("--supplement", action="store_true",
+                    help="the file is the supplementary material: skip the abstract, structure and number-density checks "
+                         "and read every section as appendix text (rules 17 and 23-26)")
+    ap.add_argument("--terms", help="term table: a markdown file with a column for the one name to use and a column for the "
+                                    "aliases to drop (default: research/outline.md when it exists), or lines 'name: alias; alias'")
     a = ap.parse_args(argv)
     p = Path(a.file)
     ext = p.suffix.lower()
@@ -1490,14 +2466,17 @@ def main(argv=None):
         sys.exit("支持 .tex、.md、.txt、.docx")
     norms = a.norms or ("research/writing_profile/venue_norms.json"
                         if Path("research/writing_profile/venue_norms.json").exists() else None)
+    terms = a.terms or ("research/outline.md" if Path("research/outline.md").exists() else None)
     cfg = {"venue_type": a.venue_type, "target_venue": a.target_venue, "norms": norms, "year": a.year,
-           "severity": a.structure_severity}
+           "severity": a.structure_severity, "terms": terms, "supplement": a.supplement}
     if a.stats:
         if not meta:
             meta = {}
         n = load_norms(None, norms)
         st = structure_stats(units, meta, p, a.year, a.target_venue or n.get("_target_venue"))
         st["numbers"] = {k: v for k, v in numbers_stats(units, meta, p).items() if not k.startswith("_")}
+        check_peer(units, meta, p, cfg)
+        st["peer"] = meta.get("peer", {})
         print(json.dumps(st, ensure_ascii=False, indent=1))
         return 0
     findings = lint_units(units, meta, p, cfg)

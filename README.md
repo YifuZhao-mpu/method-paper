@@ -21,9 +21,9 @@
 3. 在仓库根目录运行 `python <skill 目录>/scripts/pipeline.py init`。每条 Codex 命令默认带 xhigh 思考强度，当前 Codex 模型不支持时用 `pipeline.py set --codex-effort high`。
 4. 打开 Claude Code，说"开始"。之后它按阶段自动推进：推理与审查交给 Codex，实验和出图自己做，在选候选、选方法、批准最终评测三处停下来问你；关口或审查连续不通过、某一步反复失败时也会停下来。
 5. 随时可以说"现在到哪了"（`pipeline.py status`）、"跳到写稿"（`goto draft`）或"暂停"。Codex 每次的推理与审查原文都留在 `research/codex/` 里。
-6. 写作阶段先备料再动笔：建文献池（`lit_pool.py`，条目取自 Crossref 和 arXiv）、量目标期刊的范文和门槛、由推理方写提纲，然后出图、写稿、检查、改稿。导师或审稿人的意见贴进 `research/advisor_notes.md`；已经写完的稿子要按新的组织重写时说"从备料重走写作阶段"（`goto profile`）。
+6. 写作阶段先备料再动笔：建文献池（`lit_pool.py`，条目取自 Crossref 和 arXiv）、量目标期刊的范文和门槛、由推理方写提纲，然后出图、写稿、检查、改稿。导师或审稿人的意见贴进 `research/advisor_notes.md`；已经写完的稿子要按新的组织重写时说"从备料重走写作阶段"（`goto profile`）。英文稿的写法和改稿检查按 `references/writing.md` 第 6 节的 35 条（术语与定位、论点与结构、口吻、补充材料组织、句子可读性），每篇稿件至少由推理方通读一轮。
 
-从旧版升级：替换整个 skill 文件夹；论文仓库里重新拷一份 `assets/AGENTS.md`，`CLAUDE.md` 保留顶部的项目信息、其余换成新模板。已有的 `research/pipeline.json` 可以接着用：旧记录里通过关口一的机会会自动登记为锚点，旧版每轮从 1 编号的候选方法下一轮起改为接着往后编。写作阶段多了提纲（outline）一步：已经写完初稿的项目用 `pipeline.py goto profile` 从备料开始重走（文献池 → 提纲 → 出图 → 按提纲更新稿件 → 检查 → 改稿）；停在写稿、还没有提纲的项目会在写稿时先补一份提纲。
+从旧版升级：替换整个 skill 文件夹；论文仓库里重新拷一份 `assets/AGENTS.md`，`CLAUDE.md` 保留顶部的项目信息、其余换成新模板。已有的 `research/pipeline.json` 可以接着用：旧记录里通过关口一的机会会自动登记为锚点，旧版每轮从 1 编号的候选方法下一轮起改为接着往后编。写作阶段多了提纲（outline）一步：已经写完初稿的项目用 `pipeline.py goto profile` 从备料开始重走（文献池 → 提纲 → 出图 → 按提纲更新稿件 → 检查 → 改稿）；停在写稿、还没有提纲的项目会在写稿时先补一份提纲。提纲新增第 10 项术语表：旧提纲没有这一项时，`pipeline.py goto outline` 重写提纲，或者手工在 `research/outline.md` 末尾补一张表（表头：概念、全文统一的叫法、不再使用的别名、首次定义的位置），`paper_lint.py` 会读它。已经写完、只想按新规则查一遍的稿子用 `pipeline.py goto lint`：检查之后会先由推理方通读改稿一轮。
 
 和 ARIS 配合时，研究和初稿交给 ARIS，ARIS 的 `/paper-writing` 跑完后在项目根目录运行 `pipeline.py init --polish`，只做收尾（检查和重画图、Codex 按发布会原则最小改动、检查与改稿），最后交回 ARIS 重跑审计。这种用法不拷贝 AGENTS.md 和 CLAUDE.md，详见 `references/aris.md`。
 
@@ -46,7 +46,7 @@
 
 - `SKILL.md`：红线、三道关口、模式路由
 - `references/`：探索、方法卡、实验、写作改稿、图表规范
-- `scripts/paper_lint.py`：文稿初筛（疑问句、自我削弱、过程叙述、改动前后混写、文件名、列表、引用顺序、摘要），结构与篇幅（引言、相关工作、参考文献总数、近两年和目标期刊的条数、过短的讨论），以及数字的用法（摘要和实验正文里数值是否过密、逐项报数的段落、过长的图题表题；门槛按 28 篇已发表论文全文实测）
+- `scripts/paper_lint.py`：文稿初筛（疑问句、自我削弱、过程叙述、改动前后混写、文件名、列表、引用顺序、摘要），结构与篇幅（引言、相关工作、参考文献总数、近两年和目标期刊的条数、过短的讨论），数字的用法（摘要和实验正文里数值是否过密、逐项报数的段落、过长的图题表题；门槛按 28 篇已发表论文全文实测），以及与同类文章对齐的五类检查（术语与定位、论点与结构、日志/验收/自我限定的口吻、补充材料组织、句子可读性；`--supplement` 检查单独的补充材料）
 - `scripts/lit_pool.py`：文献池。从 Crossref 和 arXiv 取已核实的条目，生成阅读清单和 BibTeX；核对稿件的 .bib；统计目标期刊同主题论文的参考文献数。需要能访问 api.crossref.org 和 export.arxiv.org
 - `scripts/figure_table_check.py`：图表实际字号、缩放、Type 3 字体、表格字号统一
 - `scripts/paper_plot.py`：按版心出图、字体与正文一致、图例避让、遮挡检查

@@ -108,8 +108,9 @@ STAGES = [
     {"id": "outline", "owner": "codex", "title": "论文提纲：故事、引言分段、相关工作和主张—证据对应", "out": "outline.md",
      "web": True, "pl": {"outline": (ENUM, {"ready", "weak"}), "reason": (FREE,)},
      "formats": ["PIPELINE: outline=ready", "PIPELINE: outline=weak reason=一句话说明主结果为什么撑不起本文的主张"],
-     "note": ("ready：现有结果撑得起提纲里的主张。weak：主结果小于冻结的最小效果、落在种子波动之内，或者去掉继承的部件后本文"
-              "新增的部分几乎没有收益；流程会停下来请作者决定补实验、换主张还是照此写，提纲照常写完。")},
+     "note": ("ready：现有结果撑得起提纲里的主张。weak：主结果小于冻结的最小效果、落在种子波动之内，去掉继承的部件后本文"
+              "新增的部分几乎没有收益，或者逐条核对（区间含零、消融方向相反、最差的一格与引言冲突、证据只在补充材料）之后剩下的"
+              "主张撑不起全文；流程会停下来请作者决定补实验、换主张还是照此写，提纲照常写完。")},
     {"id": "figures", "owner": "claude", "title": "动机图、数据图、框架图和效果图", "skippable": True},
     {"id": "draft", "owner": "codex", "title": "写论文初稿", "out": "draft_notes.md", "write": True,
      "pl": {"draft": (ENUM, {"ready"})}, "formats": ["PIPELINE: draft=ready"]},
@@ -262,7 +263,7 @@ PROMPTS = {
         "结构见 research/writing_profile/exemplars.md（如果存在，只参考结构，不摘抄原文）。依据：research/method_card.md（方法）、"
         "research/experiment_plan.md、research/runs.md 和 research/results/（已有的实验和数字）、research/gates.md（最接近的工作和"
         "本质差异）、research/refs_pool.md（已核实的文献池；不存在时在“仍缺的材料”里写明，不凭记忆列文献）。{advisor}{writing_note}"
-        "\n提纲依次写九项：\n"
+        "\n提纲依次写十项：\n"
         "1. 一句话故事和主结果：本文解决什么问题、凭什么想法、最强的一个数字（带运行编号和比较对象）。主结果小于方法卡冻结的"
         "最小效果、落在种子波动之内，或只在个别设置成立时，如实写出，并在 PIPELINE 行写 outline=weak：结果撑不起主张时，组织"
         "表达救不了。\n"
@@ -271,18 +272,32 @@ PROMPTS = {
         "3. 引言六段，每段写出要点和要引用的文献键：P1 研究背景，两三句内落到本文的具体问题；P2 现有研究的思路，按路线讲清"
         "各自怎么做、解决了什么；P3 存在的普遍问题，指出技术上的缺口并解释它为什么出现；P4 本文的核心想法，独立成段，写关键"
         "观察和它为什么能补上这个缺口；P5 方法与实验概述，每一步为什么需要，少写细节，给出主结果；P6 三条贡献，条目式，逐条"
-        "递进、互不重复，每条注明对应方法的哪一部分和哪一组实验。\n"
+        "递进、互不重复：每条讲一个方法贡献并注明对应方法的哪一部分和哪一组实验，最后一条讲主要结果（数据集、比较对象、幅度）；"
+        "评测流程、统计分析、成本核算、消融流程和内部检查项的名字不算贡献，不写进条目。P1 和摘要的前两句用领域通用词定位问题，"
+        "方法名和自造词放到后面。\n"
         "4. 动机图：引言里的一张图，对比现有做法和本文的想法；写出每个面板画什么、读者一眼要看到的区别。\n"
         "5. 相关工作：3–4 个小节，每条相邻的技术路线一节。每节列出要覆盖的文献键（从文献池取，按发展脉络排序，每篇一句话的"
         "定位）、这条路线内部的递进关系，最后落到它留下的、本文要解决的问题。目标期刊近两年的相关论文要用上。池里缺的重要"
-        "文献列在“需补入文献池”（题目加 DOI 或 arXiv 编号，检索核实过再列，核实不了的注明“未核实”），实验方下一阶段补入。\n"
+        "文献列在“需补入文献池”（题目加 DOI 或 arXiv 编号，检索核实过再列，核实不了的注明“未核实”），实验方下一阶段补入。最接近的"
+        "两三项工作单列一张对比表，按同一组维度逐项写（信号从哪里来、验证的对象、用到的额外信息、推理代价、与本文差在哪个环节）；"
+        "正文不写“据我们检索，尚无工作……”这类检索声明。\n"
         "6. 主张—证据对应表：| 主张 | 对应贡献 | 回答的研究问题 | 实验（表、图、运行编号） | 结论一句话 | 正文要引的关键数 |，"
         "C1 起编号。每个实验在正文里最多引两个数（主结果的差值或倍数，写清比较对象），其余数字只进表格；摘要用的一到两个数"
-        "也在这里定下。实验一节按主张分小节；不支撑任何主张的实验（实现细节、编码细节、负面对照）写明移到附录还是补充材料。\n"
+        "也在这里定下。实验一节按主张分小节；不支撑任何主张的实验（实现细节、编码细节、负面对照）写明移到附录还是补充材料。"
+        "每条主张逐项核对后再列进表里：差值的置信区间含零的不写成主张；消融里去掉某个部件后主指标反而更好的，这个部件不写成贡献；"
+        "在所有结果表里找这条主张最差的一格，和引言的说法冲突就收缩主张；支撑主张的对照要在正文的表里，不能只在补充材料。"
+        "核对后剩下的主张撑不起全文时，同样写 outline=weak。最接近的方法怎么比也在这里定：协议一致时列它的公开数字；用自己的"
+        "复现时，复现结果和公开数字差得多就两个都列；不和公开数字比时写出一句有因果的理由（直接回答为什么不比），放进实验设置；"
+        "只评部分类别或部分指标时同样写出原因。对比小节的标题按表里实际比了什么来起。\n"
         "7. 方法一节的小节划分：每小节对应引言里的哪个问题，以及为什么这样设计（一两句）。\n"
         "8. 篇幅和文献目标：引言、相关工作的词数和段数，参考文献总数、近两年条数、目标期刊条数；逐小节列出计划引用的条数，"
         "合计达到目标。\n"
-        "9. 讨论与局限：有实质内容（适用条件、失败情形的分析）才单独成节，否则写明并入实验分析还是结论。",
+        "9. 讨论与局限：有实质内容（适用条件、失败情形的分析）才单独成节，否则写明并入实验分析还是结论。事后追加的分析、"
+        "评估集被多轮使用、看到结果后更换过的规则，列出来，写明它们进附录开头的数据使用说明，正文不写时间线。\n"
+        "10. 术语表：一张表，表头固定为 | 概念 | 全文统一的叫法 | 不再使用的别名 | 首次定义的位置 |。列出全文的核心概念、基线和"
+        "对照的名字、自造词（精度设置、数据划分、阈值符号）；“全文统一的叫法”写稿件里要用的英文，别名一栏写要避免的其他叫法"
+        "（比喻性的说法、内部实验代号、同一概念的第二种写法），用分号隔开，没有就写 —。表后另起两行：摘要和引言前两句用来定位"
+        "问题的领域通用词；核心论点的一句话（英文），它只在引言、方法概述和结论各完整出现一次。",
         "完整的提纲（会保存为 research/outline.md），末尾列“仍缺的材料”和“需作者决策”"),
     "draft": (
         "任务：{outline_ref}，以及 references/writing.md 和 references/writing-patterns.md（research/writing_profile/ "
@@ -300,6 +315,12 @@ PROMPTS = {
         "列；小数位按指标的惯例取。结果用正面的句子陈述，不写“这只是……而不是……”一类否定式的限定。摘要里的结果数值不超过 3 个，"
         "不写区间、种子数和次要指标。图题和表题一两句，说明比较的是什么、怎么读，不复述结果数字，不写协议细节。实验一节控制"
         "在正文的三到四成。稿件里不留 [TBD]、TODO 一类的占位符：缺的事实列进“仍缺的材料”，正文只写已有的内容。\n"
+        "英文稿按 references/writing.md 第 6 节的 35 条写，动笔前读一遍。其中最容易出问题的：摘要和引言的前两句用领域通用词定位"
+        "问题；每个概念只用提纲术语表里的那个叫法，第一次出现时定义，内部实验代号只进表格；核心论点只在引言、方法概述和结论各"
+        "完整说一次，其余地方不复述，也不用 (Section 1) 回指；每个基线第一次出现时说清它具体怎么做；不写研究日志式、验收式和"
+        "自我限定的句子（脚本生成、事先固定、事后追加、目标是否达到、rule out、do not imply 这类），统计区间直接报告；事后追加的"
+        "分析、评估集被多轮使用这类实质性披露不删，写成附录开头一段客观的数据使用说明；图注和表注只描述内容；结论先写主结果，"
+        "再写推广范围，展望写成方法的延伸应用。补充材料按问题组织，每个数字只进一张表（第 4.9 节）。\n"
         "引用只用已核实的条目：从 research/refs_pool.bib 把要引的条目复制进论文目录的 .bib（引用键不变，已有同键条目时不重复），"
         "或用论文目录 .bib 里已有的条目；文献池里没有的文献不凭记忆写，列进“仍缺的材料”。引用一篇文献前读过它在 "
         "research/refs_pool.md 里的摘要或题目，确认它确实属于所在的那条路线。篇幅和参考文献数达到提纲第 8 项的目标。\n"
@@ -309,6 +330,7 @@ PROMPTS = {
     "revise": (
         "任务：读 research/lint_report.md（文稿与图表检查结果），按 references/writing.md 的改稿流程修改论文目录 {paper_abs} 中的"
         "稿件：逐处处理，最小改动，不改数据和事实；删除结果、新增事实一律列入“需作者决策”。{advisor}{writing_note}\n"
+        "{read_pass}\n"
         "报告里“结构与篇幅”一类的问题不适用最小改动，按 research/outline.md（如果存在）和 references/writing.md 第 4 节补写：引言补齐"
         "六段、贡献点改成条目式的三条；相关工作按路线补全代表工作和近两年的工作，写出递进关系和每条路线留下的问题；参考"
         "文献从 research/refs_pool.bib 补到门槛以上（条目复制进论文目录的 .bib，引用键不变），只引读过摘要、确实相关的条目，"
@@ -317,15 +339,23 @@ PROMPTS = {
         "留在表和图里（表里缺的行列补进表），不靠把一段拆成几段来压低每段的数值个数；摘要只留最硬的一两个数；过长的图题表题压成一两句，移出的协议说明并入设置一段或"
         "附录。数值本身不改，表格里的数据不删，这类改写不算删除结果；没被点名的句子仍按最小改动。稿件里不留 [TBD]、TODO 一类的"
         "占位符：改写需要的原因或事实手头没有时，正文只写已有的内容，缺的列进“需作者决策”。"
+        "报告里“术语与定位”“论点与结构”“日志、验收和自我限定的口吻”“句子可读性”四类按 references/writing.md 第 6 节对应的"
+        "条目改，仍是最小改动：统一叫法时全文（含表头、图注、补充材料）一起改；多出来的论点复述和 (Section 1) 回指删去；日志式、"
+        "验收式和自我限定的句子改成对方法或结果的直接陈述，其中实质性的披露（事后追加的分析、评估集被多轮使用、看到结果后更换的"
+        "规则）不删，并入附录开头的数据使用说明；贡献条目和节标题按第 9、10 条改。“两张词表的全文计数”一行里的词逐个搜索确认，"
+        "属于正常用法的不动。“补充材料组织”一类不适用最小改动：按问题重排小节，把出现在几张表里的同一组数字合并到一张表，删掉"
+        "写了两遍的段落；删除旧结果列入“需作者决策”。图里的标签改不了时，把要改的标签列给执行方重新出图。"
         "报告里“参考文献核对”一节：不一致的条目（DOI 或 arXiv 编号对应的是另一篇论文）对着 research/refs_pool.bib 改正，池里"
         "没有的列进“需作者决策”；年份不同和查不到的条目不擅自删改，列进“需作者决策”请作者对着原文核对。",
-        "问题表（编号、位置、原文、类型、改法、理由）和“需作者决策”清单"),
+        "六项机械检查的计数（第 6.6 节）、问题表（编号、位置、原文、类型、改法、理由）和“需作者决策”清单"),
     "polish": (
         "任务：论文目录 {paper_abs} 里是 ARIS 写好并经过它的改进循环的稿件（主文件 {tex}，各节通常在 sections/ 下）。按发布会"
         "原则和 references/writing.md 的改稿流程通读全文，逐处找出问题并直接改稿：最小改动，保持原有用词习惯和段落结构，不整段"
         "重写，没问题的地方不动。重点看：叙事是否围绕本文最强的优势，按“问题为何重要 → 现有方法为何不够 → 本文提供什么 → 证据"
         "如何支持”展开；正文里的自我削弱表达、疑问句和文件名；正文的条目式列表改成整段叙述（引言里的贡献点可以保留）；每个实验"
-        "段落是否承担明确的论证职责；术语和符号前后一致。research/lint_report.md（检查脚本的结果）如果存在，其中每一处都要处理"
+        "段落是否承担明确的论证职责；术语和符号前后一致。稿件是英文时，再按 references/writing.md 第 6 节的 35 条逐条检查，"
+        "先做第 6.6 节的六项机械检查（每个概念有几种叫法、两张词表的全文搜索、核心论点出现几次、摘要里的专有名词、补充材料里"
+        "重复的数字和段落）；实质性的披露不删，并入附录开头的数据使用说明。research/lint_report.md（检查脚本的结果）如果存在，其中每一处都要处理"
         "或写明不改的理由；其中“结构与篇幅”一类的问题，不新增引用、不改 claim 就能解决的（引言分段、贡献点改成条目式的三条、"
         "过短的讨论并入其他节）直接改，需要新增文献或补写大段内容的列入“需作者决策”，交回 ARIS 处理；“数字的用法”一类的问题，"
         "把逐项报数的段落改写成“结论、一两个关键数、原因”（数字仍留在表里，数值不改），摘要只留最硬的一两个数，过长的图题"
@@ -401,7 +431,8 @@ CLAUDE_TASKS = {
              "paper_lint 按文档类判断期刊稿还是会议稿，research/writing_profile/venue_norms.json 存在时用其中的门槛和目标期刊；"
              "两者都没有时加 `--venue-type journal|conference` 和 `--target-venue \"<期刊全名的正则>\"`；RA-L、SPL 这类限 8 页以内的"
              "快报用 IEEEtran 的期刊模板，但篇幅按会议稿，加 `--venue-type conference`。refs_check.md 的“参考文献核对”一节原样"
-             "并入报告（不改级别）。"),
+             "并入报告（不改级别）。research/outline.md 第 10 项的术语表会被 paper_lint 自动读取，用来统计每个概念的别名出现了几次；"
+             "补充材料是单独的 .tex 时再跑一次 `python {skill}/scripts/paper_lint.py {paper}/<补充材料的 .tex> --supplement`，输出也并入报告。"),
     "handback": ("收尾改动会让 ARIS 的审计记录过期（它按文件哈希核对稿件）。在本项目里依次运行 ARIS 的 paper-claim-audit 和 "
                  "citation-audit 技能，参数都是 \"{paper}/\"（装的是 method-paper 插件时命令是 /method-paper:paper-claim-audit，官方 aris "
                  "插件是 /aris:paper-claim-audit，用脚本安装的是 /paper-claim-audit，其余技能同理）；论文有定理，或者标题和摘要里有普适性"
@@ -414,7 +445,8 @@ CLAUDE_TASKS = {
 CLAUDE_TASKS_POLISH = {
     "lint": ("运行下面两条命令，把输出合并写进 research/lint_report.md（覆盖旧报告）：\n  python {skill}/scripts/paper_lint.py "
              "{paper}/{tex} --structure-severity 中\n  python {skill}/scripts/figure_table_check.py {paper}/{tex} --venue "
-             "<目标会议或期刊，如 cvpr、ieee、neurips>\n引用由 ARIS 的 citation-audit 核对，这里不重复。"),
+             "<目标会议或期刊，如 cvpr、ieee、neurips>\n引用由 ARIS 的 citation-audit 核对，这里不重复。补充材料是单独的 .tex 时"
+             "再跑一次 `python {skill}/scripts/paper_lint.py {paper}/<补充材料的 .tex> --supplement`，输出也并入报告。"),
     "profile": ("为目标会议和本文子领域生成写作画像（子领域和目标会议看 PAPER_PLAN.md 或 NARRATIVE_REPORT.md）：\n  python {skill}/scripts/"
                 "corpus/build_corpus.py --out research/writing_profile --fields \"<子领域名>=<正则>\" --venues <目标会议及相近会议> "
                 "--target 600\n  python {skill}/scripts/corpus/extract.py --dir research/writing_profile\n  python {skill}/scripts/corpus/"
@@ -712,6 +744,18 @@ def reposition_text(d):
             "不同，例如叠加支撑组件、换到去掉特权输入的设定、把近似换成精确计算；初筛对照是主体本身。")
 
 
+READ_PASS_FIRST = (
+    "本轮同时是通读，每篇稿件至少做一轮：先做 references/writing.md 第 6.6 节的六项机械检查（每个核心概念有几种叫法、各出现几次；"
+    "日志/验收词表和自我限定词表的全文搜索；核心论点出现了几次；摘要里的专有名词；补充材料里重复的数字和段落；检查报告的 T、R、"
+    "L、M 类给出了计数和位置，图中标签要对着图看），把计数写在输出的开头；再按第 6 节的 35 条把全文从头到尾读一遍。脚本查不了的"
+    "条目逐句判断：代词是否只有一个指代对象，定义句的修饰语挂在哪里，有没有把还没介绍的概念当成已知，同一个词有没有在相邻位置"
+    "表达不同意思或与评测指标同名，therefore、this also explains 前后是否真有因果，每个基线第一次出现时有没有说清怎么做，"
+    "只评部分类别或指标时有没有说明原因，有没有报告由构造本身就必然成立的检查，段尾有没有单独抛出、看不出用意的句子。"
+    "通读发现的问题和检查报告里的问题写进同一张问题表。")
+READ_PASS_LATER = ("全文已经通读过一轮：本轮处理检查报告里剩下的问题，并复查上一轮改过的句子有没有引入新的问题"
+                   "（新的叫法、新的回指、被改坏的指代）。")
+
+
 def fmt(text, st):
     d = st["decisions"]
     tried = d.get("tried_candidates", [])
@@ -801,8 +845,9 @@ def fmt(text, st):
         advisor=("research/advisor_notes.md 是导师、合作者或审稿人的意见，逐条落实，并在输出末尾列“意见处理表”（意见、处理方式、"
                  "位置）。" if (R / "advisor_notes.md").exists() else ""),
         writing_note=(f"作者的要求：{d['writing_note']}。" if d.get("writing_note") else ""),
+        read_pass=(READ_PASS_LATER if (d.get("read_through") or polish_mode(st)) else READ_PASS_FIRST),
         outline_ref=("按 research/outline.md 的提纲" if (R / "outline.md").exists() else
-                     "research/outline.md 还没有（提纲阶段没有跑过）：先按 references/writing.md 第 4.1 节在输出的开头列出九项提纲，"
+                     "research/outline.md 还没有（提纲阶段没有跑过）：先按 references/writing.md 第 4.1 节在输出的开头列出十项提纲，"
                      "再按它写稿；写稿依据这份提纲"),
         plan_note=((f"作者要求补实验：{d['plan_note']}。" + ("research/outline.md 第 1、2、6 项写了现有结果撑不起哪些主张，" if (R / "outline.md").exists() else "")
                     + "把要补的实验写成新行（状态“待做”），已完成的行不动。") if d.get("plan_note") else ""))
@@ -1548,18 +1593,25 @@ def route_after(st, sid, pl):
     if sid in ("draft", "polish"):
         if sid == "polish":
             d["polished"] = True
+        else:
+            d.pop("read_through", None)   # a new draft gets its own read-through
         return "lint", ""
     if sid == "lint":
         h = high_count()
         if polish_mode(st) and not d.get("polished"):
             return "polish", "Codex 按发布会原则收尾，一并处理检查报告"
-        if h == 0:
+        # the script cannot judge pronouns, modifiers or causal links: every draft is read through once by the reasoner
+        # (in polish mode the polish stage is that read-through)
+        read = polish_mode(st) or d.get("read_through") or rnd["revise"] >= 1
+        if h == 0 and read:
             return ("handback", "") if polish_mode(st) else ("done", "")
-        if rnd["revise"] >= lim["revise_rounds"]:
+        if h and rnd["revise"] >= lim["revise_rounds"]:
             return None, f"已改稿 {rnd['revise']} 轮，检查报告里仍有 {h} 处高级别问题"
         rnd["revise"] += 1
-        return "revise", f"检查报告里有 {h} 处高级别问题"
+        return "revise", (f"检查报告里有 {h} 处高级别问题" if h else
+                          "检查报告里没有高级别问题；每篇稿件至少通读一轮，按 references/writing.md 第 6 节逐条检查")
     if sid == "revise":
+        d["read_through"] = True
         return "lint", "改稿后重新检查"
     return STAGES[IDX[sid] + 1]["id"], ""
 
